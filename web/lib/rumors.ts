@@ -1,11 +1,95 @@
 import { createServerClient } from "@/lib/supabase";
 import type { IssueSummary } from "@/lib/issues";
+import { sectionRumorExcerpt, type RumorFootnote } from "@/lib/rumorTalk";
 
 export type IssueWithRumorCount = IssueSummary & {
   pending_rumors: number;
 };
 
 const REVIEWABLE_STATUSES = ["in_review", "draft", "approved"] as const;
+
+type RumorFlagRow = {
+  id: string;
+  issue_id?: string;
+  flags: string[] | null;
+  activity_markdown?: string | null;
+  talk_markdown?: string | null;
+  intro_paragraphs?: string | null;
+  fantasy_markdown?: string | null;
+  footnotes?: RumorFootnote[] | null;
+};
+
+/**
+ * A `review:rumor` flag with no sentence or reference to show is not a review
+ * item. Drop the flag so Confirm/Reject never sits on an empty excerpt.
+ */
+export async function clearEmptyRumorFlags<T extends RumorFlagRow>(
+  rows: T[]
+): Promise<{ rows: T[]; error: Error | null }> {
+  const stale = rows.filter(
+    (row) => (row.flags ?? []).includes("review:rumor") && !sectionRumorExcerpt(row)
+  );
+  if (stale.length === 0) return { rows, error: null };
+
+  const supabase = createServerClient();
+  const results = await Promise.all(
+    stale.map((row) =>
+      supabase
+        .from("newsletter_sections")
+        .update({
+          flags: (row.flags ?? []).filter((flag) => flag !== "review:rumor"),
+        })
+        .eq("id", row.id)
+    )
+  );
+  const failedIds = new Set<string>();
+  results.forEach((result, index) => {
+    if (result.error) failedIds.add(stale[index].id);
+  });
+  const next = rows.map((row) =>
+    (row.flags ?? []).includes("review:rumor") &&
+    !sectionRumorExcerpt(row) &&
+    !failedIds.has(row.id)
+      ? {
+          ...row,
+          flags: (row.flags ?? []).filter((flag) => flag !== "review:rumor"),
+        }
+      : row
+  );
+  const failed = results.find((result) => result.error);
+  return {
+    rows: next,
+    error: failed?.error ? new Error(failed.error.message) : null,
+  };
+}
+
+async function pendingRumorCounts(
+  issueIds: string[]
+): Promise<{ counts: Map<string, number>; error: Error | null }> {
+  const supabase = createServerClient();
+  const { data: sectionRows, error: sectionError } = await supabase
+    .from("newsletter_sections")
+    .select(
+      "id, issue_id, flags, activity_markdown, talk_markdown, intro_paragraphs, fantasy_markdown, footnotes"
+    )
+    .filter("flags", "cs", '["review:rumor"]')
+    .in("issue_id", issueIds);
+
+  if (sectionError) {
+    return { counts: new Map(), error: new Error(sectionError.message) };
+  }
+
+  const { rows } = await clearEmptyRumorFlags(
+    (sectionRows ?? []) as RumorFlagRow[]
+  );
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    if (!(row.flags ?? []).includes("review:rumor") || !row.issue_id) continue;
+    if (!sectionRumorExcerpt(row)) continue;
+    counts.set(row.issue_id, (counts.get(row.issue_id) ?? 0) + 1);
+  }
+  return { counts, error: null };
+}
 
 /** Editions that can still be reviewed, with pending `review:rumor` counts. */
 export async function fetchIssuesWithRumorCounts(): Promise<{
@@ -30,22 +114,9 @@ export async function fetchIssuesWithRumorCounts(): Promise<{
   }
 
   const issueIds = issues.map((i) => i.id as string);
-
-  // jsonb array containment (cs). .contains() does not match string[] jsonb reliably.
-  const { data: sectionRows, error: sectionError } = await supabase
-    .from("newsletter_sections")
-    .select("issue_id")
-    .filter("flags", "cs", '["review:rumor"]')
-    .in("issue_id", issueIds);
-
-  if (sectionError) {
-    return { issues: [], error: new Error(sectionError.message) };
-  }
-
-  const counts = new Map<string, number>();
-  for (const row of sectionRows ?? []) {
-    const id = row.issue_id as string;
-    counts.set(id, (counts.get(id) ?? 0) + 1);
+  const { counts, error: countError } = await pendingRumorCounts(issueIds);
+  if (countError) {
+    return { issues: [], error: countError };
   }
 
   const withCounts: IssueWithRumorCount[] = issues.map((issue) => ({
@@ -100,21 +171,9 @@ export async function fetchIssuesForExternalDrafts(): Promise<{
   }
 
   const issueIds = issues.map((i) => i.id as string);
-
-  const { data: sectionRows, error: sectionError } = await supabase
-    .from("newsletter_sections")
-    .select("issue_id")
-    .filter("flags", "cs", '["review:rumor"]')
-    .in("issue_id", issueIds);
-
-  if (sectionError) {
-    return { issues: [], error: new Error(sectionError.message) };
-  }
-
-  const counts = new Map<string, number>();
-  for (const row of sectionRows ?? []) {
-    const id = row.issue_id as string;
-    counts.set(id, (counts.get(id) ?? 0) + 1);
+  const { counts, error: countError } = await pendingRumorCounts(issueIds);
+  if (countError) {
+    return { issues: [], error: countError };
   }
 
   const withCounts: IssueWithRumorCount[] = issues.map((issue) => ({

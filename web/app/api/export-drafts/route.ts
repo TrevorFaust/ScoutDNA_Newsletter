@@ -18,6 +18,8 @@ import {
   createSubstackDraft,
   substackDraftsConfigured,
 } from "@/lib/substackDrafts";
+import { clearEmptyRumorFlags } from "@/lib/rumors";
+import { sectionRumorExcerpt } from "@/lib/rumorTalk";
 
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
@@ -114,8 +116,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: secErr.message }, { status: 500 });
   }
 
-  const pending = (sectionRows ?? []).filter((row) =>
-    ((row.flags as string[]) ?? []).includes("review:rumor")
+  const { rows: rumorRows } = await clearEmptyRumorFlags(
+    (sectionRows ?? []).map((row) => ({
+      id: row.id as string,
+      flags: (row.flags as string[]) ?? [],
+      activity_markdown: row.activity_markdown as string | null,
+      talk_markdown: row.talk_markdown as string | null,
+      intro_paragraphs: row.intro_paragraphs as string | null,
+      fantasy_markdown: row.fantasy_markdown as string | null,
+      footnotes:
+        (row.footnotes as { n: number; label: string; url?: string }[] | null) ??
+        [],
+    }))
+  );
+  const pending = rumorRows.filter(
+    (row) =>
+      (row.flags ?? []).includes("review:rumor") && sectionRumorExcerpt(row)
   ).length;
 
   if (pending > 0) {

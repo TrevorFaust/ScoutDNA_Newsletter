@@ -60,7 +60,7 @@ export function RumorSectionActions({
     return () => window.clearTimeout(t);
   }, [showReject]);
 
-  if (!editable || !hasRumor) {
+  if (!editable || !hasRumor || !rumorText) {
     return null;
   }
 
@@ -140,14 +140,7 @@ export function RumorSectionActions({
   return (
     <div className="rumor-actions">
       <div className="rumor-actions-label">Rumor excerpt</div>
-      {rumorText ? (
-        <blockquote className="rumor-actions-excerpt">{rumorText}</blockquote>
-      ) : (
-        <p className="rumor-actions-empty">
-          Flagged for review, but this draft has no rumor sentence in the
-          section or its references. Confirm clears the badge.
-        </p>
-      )}
+      <blockquote className="rumor-actions-excerpt">{rumorText}</blockquote>
       <div className="rumor-actions-buttons">
         <button
           type="button"

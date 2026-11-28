@@ -146,7 +146,7 @@ export type RumorFootnote = {
  * Match those labels, plus an explicit rumor word in prose.
  */
 const RUMOR_SOURCE =
-  /\brumou?rs?\b|\breview:rumor\b|\btrade\s+(?:buzz|rumou?rs?|suitor|idea|chatter|talks?|conversation|help)\b|\btop\s+trade\s+suitor\b|\blinked\b[^.]{0,80}\btrade\b|\bcalls?\s+for\s+trade\b|\bcould be dealt\b/i;
+  /\brumou?rs?\b|\breview:rumor\b|\btrade\s+(?:buzz|rumou?rs?|suitor|idea|chatter|talks?|conversation|help)\b|\btop\s+trade\s+suitor\b|\blinked\b[^.]{0,80}\btrade\b|\bcalls?\s+for\s+trade\b|\bcould be dealt\b|\bcoaching change\b|\bno choice but to\b|\bto fire\b/i;
 
 /** Fantasy-advice lines that look like rumors because they say "speculative." */
 const FANTASY_ADVICE =
@@ -183,7 +183,7 @@ export function usableRumorMarkdown(
  * Prose-only; footnote matching stays on RUMOR_SOURCE so reject keeps cited notes.
  */
 const SPECULATION_PROSE =
-  /\breportedly\b|\breports?\s+(?:suggest|say|indicate|claim|describ|float)\w*|\breporting\b[^.]{0,60}\b(?:describ|suggest|indicat|float)\w*|\baccording to\b|\bspeculation\b|\bspeculated\b|\bdays\s+(?:appear|seem)\s+to\s+be\s+numbered\b|\bhot seat\b|\bjob security\b|\btrade deadline\b|\bcould be (?:traded|moved|released|fired|dealt)\b|\b(?:trade|front-office)\s+(?:buzz|chatter)\b/i;
+  /\breportedly\b|\breports?\s+(?:suggest|say|indicate|claim|describ|float)\w*|\breporting\b[^.]{0,60}\b(?:describ|suggest|indicat|float)\w*|\baccording to\b|\bspeculation\b|\bspeculated\b|\bdays\s+(?:appear|seem)\s+to\s+be\s+numbered\b|\bhot seat\b|\bjob security\b|\btrade deadline\b|\bcould be (?:traded|moved|released|fired|dealt)\b|\b(?:trade|front-office)\s+(?:buzz|chatter)\b|\bcoaching change\b|\bno choice but to\b/i;
 
 function splitSentences(markdown: string): string[] {
   return markdown
@@ -285,10 +285,27 @@ export function rumorFootnoteLines(footnotes: RumorFootnote[] | null | undefined
     .map((fn) => `${fn.n}. ${cleanRumorLabel(fn.label)}`);
 }
 
+export function sectionRumorExcerpt(section: {
+  activity_markdown?: string | null;
+  talk_markdown?: string | null;
+  intro_paragraphs?: string | null;
+  fantasy_markdown?: string | null;
+  footnotes?: RumorFootnote[] | null;
+}): string {
+  return collectRumorExcerpt({
+    activity: section.activity_markdown,
+    talk: section.talk_markdown,
+    intro: section.intro_paragraphs,
+    fantasy: section.fantasy_markdown,
+    footnotes: section.footnotes,
+  });
+}
+
 /**
  * Text the Rumors queue should show.
  * Daily/camp: Activity (or legacy Talk).
  * Weekly: rumor sentences plus reference lines, because Activity is empty.
+ * Empty string means the review:rumor flag has nothing to confirm or reject.
  */
 export function collectRumorExcerpt(input: {
   activity?: string | null;

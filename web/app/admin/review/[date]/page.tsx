@@ -6,6 +6,8 @@ import { displayIssueTitle } from "@/lib/issueTitle";
 import { CreateDraftsPanel } from "@/components/CreateDraftsPanel";
 import { PublishIssueForm } from "@/components/PublishIssueForm";
 import { RumorReviewPanel } from "@/components/RumorReviewPanel";
+import { clearEmptyRumorFlags } from "@/lib/rumors";
+import { sectionRumorExcerpt } from "@/lib/rumorTalk";
 
 type Props = { params: Promise<{ date: string }> };
 
@@ -52,7 +54,7 @@ export default async function ReviewPage({ params }: Props) {
     .eq("issue_id", issue.id)
     .order("sort_order");
 
-  const sectionRows = (sections ?? []).map((s) => {
+  const loadedRows = (sections ?? []).map((s) => {
     const t = teamFromSection(s);
     return {
       id: s.id as string,
@@ -66,8 +68,11 @@ export default async function ReviewPage({ params }: Props) {
     };
   });
 
-  const pendingRumors = sectionRows.filter((s) =>
-    s.flags.includes("review:rumor")
+  const { rows: sectionRows, error: clearError } =
+    await clearEmptyRumorFlags(loadedRows);
+
+  const pendingRumors = sectionRows.filter(
+    (s) => s.flags.includes("review:rumor") && sectionRumorExcerpt(s)
   ).length;
 
   const flagged = sectionRows.filter((s) =>
@@ -118,6 +123,12 @@ export default async function ReviewPage({ params }: Props) {
           )}
         </div>
       </header>
+
+      {clearError && (
+        <p className="camp-admin-muted rumor-publish-hint">
+          Could not clear an empty rumor flag: {clearError.message}
+        </p>
+      )}
 
       {pendingRumors > 0 && (
         <p className="camp-admin-muted rumor-publish-hint">

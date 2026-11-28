@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { RumorSectionActions } from "@/components/RumorSectionActions";
+import { sectionRumorExcerpt } from "@/lib/rumorTalk";
 
 type Footnote = { n: number; label: string; url?: string };
 
@@ -20,7 +21,10 @@ export function RumorReviewPanel({ sections }: { sections: SectionRow[] }) {
   const [dismissed, setDismissed] = useState<Set<string>>(() => new Set());
 
   const rumorSections = sections.filter(
-    (s) => (s.flags ?? []).includes("review:rumor") && !dismissed.has(s.id)
+    (s) =>
+      (s.flags ?? []).includes("review:rumor") &&
+      !dismissed.has(s.id) &&
+      sectionRumorExcerpt(s)
   );
 
   if (rumorSections.length === 0) {

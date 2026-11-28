@@ -13,7 +13,7 @@ import { recapLabel } from "@/lib/dates";
 import { displayIssueTitle } from "@/lib/issueTitle";
 import { type AdjacentIssue } from "@/lib/issues";
 import { getDivisionGroups } from "@/lib/teams";
-import { hasPendingRumorFlag } from "@/lib/rumorTalk";
+import { hasPendingRumorFlag, sectionRumorExcerpt } from "@/lib/rumorTalk";
 
 type Section = {
   id?: string;
@@ -139,11 +139,17 @@ export function IssueView({
       {isAdmin &&
         status === "in_review" &&
         issueDate &&
-        sections.some((s) => hasPendingRumorFlag(s.flags)) && (
+        sections.some(
+          (s) => hasPendingRumorFlag(s.flags) && sectionRumorExcerpt(s)
+        ) && (
           <p className="issue-rumor-review-link">
             <Link href={`/admin/review/${issueDate}`}>
               Open review (
-              {sections.filter((s) => hasPendingRumorFlag(s.flags)).length}{" "}
+              {
+                sections.filter(
+                  (s) => hasPendingRumorFlag(s.flags) && sectionRumorExcerpt(s)
+                ).length
+              }{" "}
               pending rumors). Confirm or reject there, then create drafts.
             </Link>
           </p>
