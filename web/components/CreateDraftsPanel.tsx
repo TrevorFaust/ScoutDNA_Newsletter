@@ -16,6 +16,8 @@ type SubstackResult = {
   ok: boolean;
   draftId?: string | number;
   draftUrl?: string;
+  title?: string;
+  subtitle?: string;
   error?: string;
 };
 
@@ -129,6 +131,18 @@ export function CreateDraftsPanel({ issueId, pendingRumors }: Props) {
           {result.substack ? (
             <p>
               Substack:{" "}
+              {result.substack.ok && result.substack.title ? (
+                <>
+                  <strong>{result.substack.title}</strong>
+                  {result.substack.subtitle ? (
+                    <>
+                      <br />
+                      {result.substack.subtitle}
+                      <br />
+                    </>
+                  ) : null}
+                </>
+              ) : null}
               {result.substack.ok ? (
                 result.substack.draftUrl ? (
                   <a

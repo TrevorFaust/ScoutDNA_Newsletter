@@ -126,6 +126,88 @@ export function issueHook(issue: IssueTitleInput): string | null {
   return null;
 }
 
+const GENERIC_RECAP =
+  /^(?:(?:preseason|training camp)\s+)?week\s+\d+\s+recap$/i;
+const WEEK_IN_REVIEW = /^week in review\b/i;
+
+/** True when the stored title is the plain week label, not an editorial name. */
+export function isGenericRecapTitle(title: string): boolean {
+  const stripped = stripBrandTitle(title || "").trim();
+  if (!stripped) return true;
+  if (GENERIC_RECAP.test(stripped)) return true;
+  if (WEEK_IN_REVIEW.test(stripped)) return true;
+  return false;
+}
+
+/** Editorial name already stored on the issue, when it is not the week label. */
+export function storedEditionPhrase(input: {
+  title?: string | null;
+  edition_title?: string | null;
+}): string | null {
+  const edition = (input.edition_title || "").trim();
+  if (edition && !isGenericRecapTitle(edition)) return edition;
+  const title = stripBrandTitle((input.title || "").trim());
+  if (title && !isGenericRecapTitle(title)) return title;
+  return null;
+}
+
+function stripWeekSuffix(phrase: string, weekLabel: string): string {
+  const escaped = weekLabel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return phrase
+    .replace(new RegExp(`\\s*:\\s*${escaped}\\s*$`, "i"), "")
+    .replace(
+      /\s*:?\s*(?:(?:preseason|training camp)\s+)?week\s+\d+\s+recap\s*$/i,
+      ""
+    )
+    .trim();
+}
+
+/** "And Then There Was One: Week 7 Recap". Falls back to the week label. */
+export function substackDraftTitle(
+  phrase: string | null | undefined,
+  weekLabel: string
+): string {
+  const cleaned = stripWeekSuffix((phrase || "").trim(), weekLabel).replace(
+    /\s*:\s*$/,
+    ""
+  );
+  if (!cleaned || isGenericRecapTitle(cleaned)) return weekLabel;
+  if (cleaned.toLowerCase() === weekLabel.toLowerCase()) return weekLabel;
+  return `${cleaned}: ${weekLabel}`;
+}
+
+function clipBlurb(text: string, max = 340): string {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (flat.length <= max) return flat;
+  const cut = flat.slice(0, max);
+  const stop = Math.max(
+    cut.lastIndexOf(". "),
+    cut.lastIndexOf("! "),
+    cut.lastIndexOf("? ")
+  );
+  if (stop > 80) return cut.slice(0, stop + 1).trim();
+  return cut.trim();
+}
+
+/**
+ * The line under the title. Hook plus deck, the same short synopsis the
+ * site shows on a recap. Deck wins when it already opens with the hook.
+ */
+export function editionBlurb(
+  hook: string | null | undefined,
+  deck: string | null | undefined
+): string | null {
+  const h = (hook || "").replace(/\s+/g, " ").trim();
+  const d = (deck || "").replace(/\s+/g, " ").trim();
+  if (!h && !d) return null;
+  if (!h) return clipBlurb(d);
+  if (!d) return clipBlurb(h);
+  const hookKey = h.replace(/[.!?]+$/, "").toLowerCase();
+  if (d.toLowerCase().startsWith(hookKey.slice(0, 32))) return clipBlurb(d);
+  const joiner = /[.!?]$/.test(h) ? " " : ". ";
+  return clipBlurb(`${h}${joiner}${d}`);
+}
+
 export function issueDeck(issue: IssueTitleInput): string | null {
   if (issue.deck?.trim()) return issue.deck.trim();
   const iso = dateIso(issue);

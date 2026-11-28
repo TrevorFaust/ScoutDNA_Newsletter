@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { requireAdminApi } from "@/lib/auth";
-import { formatIssueDate } from "@/lib/dates";
+import { formatIssueDate, recapLabel } from "@/lib/dates";
+import { generateEditionTitle, synopsisFromLeague } from "@/lib/editionTitle";
 import { cleanCopy } from "@/lib/issues";
+import {
+  editionBlurb,
+  storedEditionPhrase,
+  substackDraftTitle,
+} from "@/lib/issueTitle";
 import {
   exportIssueMarkdown,
   exportTeamMarkdown,
@@ -90,7 +96,7 @@ export async function POST(req: NextRequest) {
   const { data: issue, error: issueErr } = await supabase
     .from("newsletter_issues")
     .select(
-      "id, slug, title, issue_date, issue_type, status, league_section, league_footnotes"
+      "id, slug, title, issue_date, issue_type, status, league_section, league_footnotes, hook, deck, storylines, edition_title"
     )
     .eq("id", body.issueId)
     .maybeSingle();
@@ -177,7 +183,10 @@ export async function POST(req: NextRequest) {
     slug: string;
     teamPostsPrepared: number;
     reddit?: Awaited<ReturnType<typeof createRedditTeamDrafts>>;
-    substack?: Awaited<ReturnType<typeof createSubstackDraft>>;
+    substack?: Awaited<ReturnType<typeof createSubstackDraft>> & {
+      title?: string;
+      subtitle?: string;
+    };
     warnings: string[];
   } = {
     issueId: issue.id as string,
@@ -210,11 +219,62 @@ export async function POST(req: NextRequest) {
         sections,
         includeTitle: false,
       });
-      result.substack = await createSubstackDraft({
-        title,
-        subtitle: `${dateLabel} · ${issue.issue_type === "weekly" ? "Weekly" : "Daily"}`,
+      const weekly = issue.issue_type === "weekly";
+      let draftTitle = title;
+      let draftSubtitle = `${dateLabel} · ${weekly ? "Weekly" : "Daily"}`;
+      if (weekly) {
+        const weekLabel = recapLabel(String(issue.issue_date).slice(0, 10));
+        let phrase = storedEditionPhrase({
+          title,
+          edition_title: issue.edition_title as string | null,
+        });
+        if (!phrase) {
+          const storylines = Array.isArray(issue.storylines)
+            ? (issue.storylines as unknown[]).filter(
+                (line): line is string => typeof line === "string"
+              )
+            : [];
+          phrase = await generateEditionTitle({
+            hook: issue.hook as string | null,
+            deck: issue.deck as string | null,
+            storylines,
+            leagueSection: issue.league_section as string | null,
+          });
+          if (!phrase) {
+            result.warnings.push(
+              "Substack title stayed on the week label. No edition title could be written from this week's synopsis."
+            );
+          }
+        }
+        if (phrase && !(issue.edition_title as string | null)?.trim()) {
+          const { error: saveErr } = await supabase
+            .from("newsletter_issues")
+            .update({ edition_title: phrase })
+            .eq("id", issue.id);
+          if (saveErr) {
+            result.warnings.push(
+              `Edition title was used for this draft but not saved: ${saveErr.message}`
+            );
+          }
+        }
+        draftTitle = substackDraftTitle(phrase, weekLabel);
+        const blurb =
+          editionBlurb(
+            issue.hook as string | null,
+            issue.deck as string | null
+          ) || synopsisFromLeague(issue.league_section as string | null);
+        if (blurb) draftSubtitle = blurb;
+      }
+      const drafted = await createSubstackDraft({
+        title: draftTitle,
+        subtitle: draftSubtitle,
         body: markdownToSubstackBody(md),
       });
+      result.substack = {
+        ...drafted,
+        title: draftTitle,
+        subtitle: draftSubtitle,
+      };
     }
   }
 
