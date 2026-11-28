@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from contextvars import ContextVar
 from datetime import date
 
 import anthropic
@@ -12,6 +13,15 @@ from .teams import Team, division_groups
 
 MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-6")
 TEAM_MAX_TOKENS = int(os.getenv("COMPOSE_TEAM_MAX_TOKENS", "4096"))
+# Sonnet 4.6 list price, USD per million tokens. 1-hour cache writes are $6.
+_PRICE_INPUT = 3.0
+_PRICE_OUTPUT = 15.0
+_PRICE_CACHE_WRITE_5M = 3.75
+_PRICE_CACHE_WRITE_1H = 6.0
+_PRICE_CACHE_READ = 0.30
+
+_CACHE_TTL = "1h"
+_usage_ledger: ContextVar["ComposeUsage | None"] = ContextVar("compose_usage", default=None)
 
 QUIET_ACTIVITY = "### Activity\n\n- Quiet period; no verified camp or roster developments beyond the notes above."
 QUIET_FANTASY = "### Fantasy lens\n\n- No fantasy-relevant developments beyond the notes above."
@@ -78,6 +88,13 @@ _INTERNAL_FLAG_REPLACEMENTS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"\bday_count\b", re.I), "how often it was reported"),
     (re.compile(r"\bsource_urls\b", re.I), "sources"),
     (re.compile(r"\braw_titles\b", re.I), "headlines"),
+    (re.compile(r"\bppr_by_week\b", re.I), "week by week"),
+    (re.compile(r"\bppr_delta\b", re.I), "fantasy point change"),
+    (re.compile(r"\btarget_delta\b", re.I), "target change"),
+    (re.compile(r"\bskill_roster\b", re.I), "roster"),
+    (re.compile(r"\bseason_to_date\b", re.I), "season to date"),
+    (re.compile(r"\bdraft_capital_2026\b", re.I), "draft capital"),
+    (re.compile(r"\bdepth_chart_ol_def\b", re.I), "line and defense depth"),
 ]
 
 _SNAKE_LEAK_RE = re.compile(r"\b[a-z]+(?:_[a-z0-9]+)+\b")
@@ -338,6 +355,7 @@ Rules:
 
 WEEKLY_STYLE_ADDENDUM = """
 Weekly recap rules (override daily "last 24h" where they conflict):
+- Where the numbers live: game_box.skill is this week's counting line, PPR, snap share, and RB rush share. skill_usage.season_to_date is the year-to-date line. skill_usage.trends holds ppr_by_week, ppr_delta, target_delta, and target share. When game_box is present there is no second latest_week box and no latest_game. years_exp on skill_roster is the experience check (0 = rookie, 1 = second year); there is no separate player_experience map. On a regular-season week, draft_capital_2026 lists skill-position and offensive-line picks only, and team_stats_2025 is omitted. Judge team DEF from this year's results and next_game.
 - This is a WEEK N RECAP for the Tue-Mon Pacific window (Thursday-Monday games, plus Tue/Wed news). Synthesize the week's arc; do NOT write day-by-day chronology. Shorter and less speculative than camp/preseason copy.
 - Opening sentence (hard, overrides any rule that says lead with PPR): sentence 1 is a game recap, not a box score. Name the opponent, the score, and the one thing that made this week this club's week (overtime, a blocked kick, a blowout, a quarterback leaving hurt, a statement win). Keep it under 180 characters. No carries, targets, yards, snap share, or PPR in sentence 1. Those start in sentence 2, and only for the players the week turned on. Bye week: sentence 1 is that they were off, the record, and the division result that matters. Still no stat line.
 - Franchise texture (hard): if the result needs a feeling, take it from this club, not a proverb you could paste on anyone. Use how they lost, the record, a pattern already in this season's games or in topic_clusters, or one familiar note a casual fan would recognize (Atlanta letting another close one slip, a Steelers win that was ugly and still counted). Do not invent a year, a past score, or a streak. If you are not sure the note is real, stick to this week's score and this season's record. Do not reuse stock lines: "the fantasy story", "stole the show", "hurt in the specific way that only a game you had hurts", "fantasy box", "absolute bonfire". Vary the shape from team to team.
@@ -380,61 +398,29 @@ Weekly recap rules (override daily "last 24h" where they conflict):
 """
 
 
-def _build_team_weekly_prompt(
-    team: Team,
-    weekly_input: dict,
-    issue_date: date,
-    prior_context: str = "",
-) -> str:
-    context = json.dumps(weekly_input, indent=2)
-    season = load_season_context(team.slug)
-    season_block = (
-        json.dumps(season, indent=2)
-        if season
-        else "None ,  only cite past games if in input stories; do not guess opponents."
-    )
-    db_context = load_compose_context(team)
-    db_block = db_context if db_context else "None ,  use input stories only for player positions."
-    from .weekly_window import week_label
-
-    return f"""Write the {team.name} section for ScoutDNA: All 32, {week_label(issue_date)}.
-Issue date: {issue_date} (Tuesday weekly cover). Week covered: {week_label(issue_date)} (Tue-Mon PT so Thursday-Monday games are in).
-
-Team tier: {team.narrative_tier}. Audience: dynasty and redraft fantasy players. Concise, grounded, slightly shorter than camp recaps. Sentence 1 is the game for this franchise. PPR and counting stats come after, in the sentences that earn them.
-
-{db_block}
-
-Season context (authoritative for past seasons and playoff results):
-{season_block}
-
-Weekly input (JSON):
-- game_box: this club's latest completed game (score, opponent) plus named skill rows (line, ppr, snap_pct, rb_rush_share). REG/POST: source of truth for the game. Use those numbers when they help the story; never invent yards, catches, snaps, or shares. snap_pct is reference data, not a required tag (see the snap share rule).
-- next_game (in the compose context): next week's opponent, home/away, day, or bye, plus that opponent's defense ranks and offense ranks to date. Use it for every matchup-dependent start/sit call, including team DEF.
-- bye_week: present when this club did not play this week. It carries the record, division rivals' results, and season_usage (year-to-date roles). When present there is no game_box; follow the bye week rule.
-- injury_status: ESPN injury board for this team's skill players (status, injury, return_date, note). Explain quiet lines, DNP/inactive, in-game exits, and next-week availability from these rows. Out/Doubtful is not unclear usage. Do not dump the full list.
-- topic_clusters: this team's stories collected across the full Tue-Mon week, deduped by topic. day_count = number of distinct days that story was reported this week ,  higher day_count means a more prominent, recurring beat; lead with those unless the game is the bigger story.
-- story_arcs: when present, earlier preview/injury clusters paired with later outcomes for the same player. Close those loops. Do not invent facts that are not in clusters, story_arcs, play_sit_payoffs, game_box, or skill_usage.
-- play_sit_payoffs: when present, named players previewed to play/start who now have a skill_usage line. Close the loop. In REG, name how they scored or were used. Never leave "will play" / "confirmed to play" in a week that already has the game.
-
-{context}
-
-{prior_context}
-
-{STYLE_RULES}
-
-{WEEKLY_STYLE_ADDENDUM}
+_WEEKLY_TEAM_SCHEMA = """
+Weekly JSON fields:
+- team_context: coaching, skill_roster (years_exp: 0 = rookie, 1 = second year), fantasy_skill_depth, skill_position_battles, depth_chart_ol_def, next_game, draft_capital_2026, and skill_usage. skill_usage.season_to_date is the year-to-date line. skill_usage.trends is ppr_by_week, deltas, and target share. Cite only numbers in this JSON.
+- game_box: this club's latest completed game (score, opponent) plus named skill rows (line, ppr, snap_pct, rb_rush_share). REG/POST source of truth for the game. Never invent yards, catches, snaps, or shares. snap_pct is reference data, not a required tag.
+- next_game: next week's opponent, home/away, day, or bye, plus that opponent's defense and offense ranks to date. Use it for every matchup-dependent start/sit call, including team DEF.
+- bye_week: present when this club did not play. Record, division rivals' results, and season_usage. No game_box. Follow the bye week rule.
+- injury_status: ESPN injury board (status, injury, return_date, note). Out/Doubtful is not unclear usage. Do not dump the full list.
+- topic_clusters: this team's Tue-Mon stories, deduped. day_count is how many distinct days the story was reported. Higher day_count is the more prominent beat unless the game is bigger.
+- story_arcs: earlier preview or injury paired with a later outcome for the same player. Close the loop. Do not invent facts that are not in the JSON.
+- play_sit_payoffs: named players previewed to play or start who now have a line. Close the loop. Never leave "will play" after the box exists.
+- season_context: past seasons and playoff results. Do not guess an opponent or a year that is not here or in the weekly input.
 
 Return a single JSON object only (no markdown fences, no preamble, no duplicate JSON blocks):
-{{
+{
   "intro_paragraphs": "1-2 paragraphs. Sentence 1 is a short game recap (opponent, score, what defined the week for this club) with no counting stats or PPR. Later sentences carry the box. Bold names; superscript citations",
   "rookie_paragraph": "",
   "activity_markdown": "",
   "talk_markdown": "",
   "fantasy_markdown": "markdown under ### Fantasy lens: week-level implication bullets; always present; never markdown tables",
-  "footnotes": [{{"n": 1, "label": "\\"Quote or summary.\\" ,  Outlet", "url": "https://..."}}],
+  "footnotes": [{"n": 1, "label": "\\"Quote or summary.\\" ,  Outlet", "url": "https://..."}],
   "tags": ["Fantasy", "Weekly"],
   "flags": []
-}}
+}
 
 Rules:
 - Organic bullet count; never invent filler. talk_markdown, activity_markdown, and rookie_paragraph must be "".
@@ -446,39 +432,23 @@ Rules:
 - is_empty true ONLY if absolutely no usable input exists (rare).
 """
 
-
-def _build_league_weekly_prompt(
-    league_input: dict, issue_date: date, prior_context: str = ""
-) -> str:
-    context = json.dumps(league_input, indent=2)
-    from .weekly_window import week_label
-
-    return f"""Write the league-wide opening for ScoutDNA: All 32, {week_label(issue_date)} ({issue_date}).
-Week covered: {week_label(issue_date)} (Tue-Mon PT).
-
-Purpose: the league-wide opener. What happened across the NFL this week, before the 32 team sections.
+_WEEKLY_LEAGUE_SCHEMA = """
+League JSON fields:
 - week_board (when present) is authoritative: every final score (games), records through the week, unbeaten and winless clubs, the week's top PPR lines (top_ppr), fantasy-relevant injuries (notable_injuries), and next week's slate with byes. Never invent a score, record, or stat line.
 - topic_clusters: national stories (league office, trades, coaching pressure, scandals). Use day_count to prioritize. Merge duplicates.
 
-Input (JSON):
-{context}
-
-{prior_context}
-
-{STYLE_RULES}
-
-{WEEKLY_STYLE_ADDENDUM}
-
 Return a single JSON object only (no markdown fences, no preamble, no duplicate JSON blocks):
-{{
+{
+  "edition_title": "2 to 7 words naming this week. Specific to the standings or the result that defined it. No week number, no colon, no period, no exclamation point. Shape only, do not copy: And Then There Was One; Up Is Down and Down Is Up; Who's Legit and Who's Fraudulent",
   "hook": "One sharp headline line for the edition (under 70 characters), naming the week's defining story",
-  "deck": "One or two sentences (under 220 characters) previewing what is in this edition",
+  "deck": "One or two sentences (under 220 characters) on what happened: the results, the records, the names. This is the edition synopsis",
   "storylines": ["3-5 short lines (under 90 characters each), each a notable storyline with team or player names"],
   "body": "3-4 short paragraphs of markdown: (1) the week's defining games and results, with scores; (2) the fantasy stars (top_ppr) told with zest, PPR inside the sentence; (3) the injuries that change rosters; (4) the standings picture and next week (byes, primetime). Bold player names. Superscript citations only for topic_clusters sources.",
-  "footnotes": [{{"n": 1, "label": "\\"Summary.\\" ,  Outlet", "url": "https://..."}}]
-}}
+  "footnotes": [{"n": 1, "label": "\\"Summary.\\" ,  Outlet", "url": "https://..."}]
+}
 
 Rules:
+- edition_title is the name of the week, not a sentence and not a list of games. One turn in the league, true to week_board. No hype words (electric, massive, game-changer, insane, wild).
 - When week_board exists, the body covers the week even if topic_clusters is empty. footnotes may be [] then.
 - Scores read like "Carolina beat Detroit 32-26 on Sunday night", not a list. Do not recap all 16 games: pick the ones that matter (upsets, unbeaten/winless, primetime, big fantasy nights).
 - No markdown tables. No snake_case. No headings inside body.
@@ -491,18 +461,255 @@ Rules:
 """
 
 
-def _complete_text(client: anthropic.Anthropic, prompt: str, *, max_tokens: int, label: str) -> str:
+def _dumps(payload: object) -> str:
+    return json.dumps(payload, separators=(",", ":"), default=str)
+
+
+def _cached_system(text: str) -> list[dict]:
+    control: dict = {"type": "ephemeral"}
+    if _CACHE_TTL:
+        control["ttl"] = _CACHE_TTL
+    return [{"type": "text", "text": text, "cache_control": control}]
+
+
+def team_weekly_system() -> list[dict]:
+    return _cached_system(
+        "You write one club's weekly recap section for ScoutDNA: All 32, "
+        "a fantasy football newsletter. The user message is that club's facts "
+        "for this week. Use only those facts.\n"
+        + STYLE_RULES
+        + "\n"
+        + WEEKLY_STYLE_ADDENDUM
+        + _WEEKLY_TEAM_SCHEMA
+    )
+
+
+def league_weekly_system() -> list[dict]:
+    return _cached_system(
+        "You write the league-wide weekly opening for ScoutDNA: All 32, "
+        "a fantasy football newsletter. The user message is this week's league facts. "
+        "Use only those facts.\n"
+        + STYLE_RULES
+        + "\n"
+        + WEEKLY_STYLE_ADDENDUM
+        + _WEEKLY_LEAGUE_SCHEMA
+    )
+
+
+def _build_team_weekly_prompt(
+    team: Team,
+    weekly_input: dict,
+    issue_date: date,
+    prior_context: str = "",
+) -> str:
+    from .compose_context import build_compose_context_block, slim_weekly_context
+    from .weekly_window import nfl_week_number, week_label
+
+    season = load_season_context(team.slug)
+    team_context = slim_weekly_context(
+        build_compose_context_block(team, through_week=nfl_week_number(issue_date)),
+        weekly_input,
+    )
+    season_block = (
+        _dumps(season)
+        if season
+        else "None. Only cite a past game if it is in the weekly input."
+    )
+    context_block = _dumps(team_context) if team_context else "None. Use the weekly input for names."
+    return f"""Facts for the {team.name} section. Edition: {week_label(issue_date)}. Issue date: {issue_date} (Tuesday weekly cover, Tue-Mon PT).
+Team tier: {team.narrative_tier}. Sentence 1 is the game for this franchise. PPR and counting stats come after, in the sentences that earn them.
+
+Team context (JSON):
+{context_block}
+
+Season context (JSON):
+{season_block}
+
+Weekly input (JSON):
+{_dumps(weekly_input)}
+
+{prior_context}
+
+Reply with one JSON object only, using the weekly section schema. No preamble and no markdown fences.
+"""
+
+
+def _build_league_weekly_prompt(
+    league_input: dict, issue_date: date, prior_context: str = ""
+) -> str:
+    from .weekly_window import week_label
+
+    return f"""Facts for the league-wide opening. Edition: {week_label(issue_date)} ({issue_date}). Week covered: Tue-Mon PT. This opener sits before the 32 team sections.
+
+Input (JSON):
+{_dumps(league_input)}
+
+{prior_context}
+
+Reply with one JSON object only, using the weekly league schema. No preamble and no markdown fences.
+"""
+
+
+class ComposeUsage:
+    """Token ledger for one compose run. Prices are Sonnet 4.6 list rates."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.cache_write_5m = 0
+        self.cache_write_1h = 0
+        self.cache_read_tokens = 0
+
+    def add(self, usage: object) -> None:
+        if usage is None:
+            return
+        self.calls += 1
+        self.input_tokens += _usage_int(usage, "input_tokens")
+        self.output_tokens += _usage_int(usage, "output_tokens")
+        self.cache_read_tokens += _usage_int(usage, "cache_read_input_tokens")
+        five, hour = _cache_write_parts(usage)
+        self.cache_write_5m += five
+        self.cache_write_1h += hour
+
+    def cost_usd(self) -> float:
+        return (
+            self.input_tokens * _PRICE_INPUT
+            + self.cache_write_5m * _PRICE_CACHE_WRITE_5M
+            + self.cache_write_1h * _PRICE_CACHE_WRITE_1H
+            + self.cache_read_tokens * _PRICE_CACHE_READ
+            + self.output_tokens * _PRICE_OUTPUT
+        ) / 1_000_000
+
+    def uncached_cost_usd(self) -> float:
+        """Same tokens priced as ordinary input, which is what the old prompts paid."""
+        total_in = (
+            self.input_tokens
+            + self.cache_write_5m
+            + self.cache_write_1h
+            + self.cache_read_tokens
+        )
+        return (total_in * _PRICE_INPUT + self.output_tokens * _PRICE_OUTPUT) / 1_000_000
+
+
+def _usage_int(usage: object, name: str) -> int:
+    if isinstance(usage, dict):
+        return int(usage.get(name) or 0)
+    return int(getattr(usage, name, 0) or 0)
+
+
+def _cache_write_parts(usage: object) -> tuple[int, int]:
+    raw = usage.get("cache_creation") if isinstance(usage, dict) else getattr(usage, "cache_creation", None)
+    five = hour = 0
+    if isinstance(raw, dict):
+        five = int(raw.get("ephemeral_5m_input_tokens") or 0)
+        hour = int(raw.get("ephemeral_1h_input_tokens") or 0)
+    elif raw is not None:
+        five = int(getattr(raw, "ephemeral_5m_input_tokens", 0) or 0)
+        hour = int(getattr(raw, "ephemeral_1h_input_tokens", 0) or 0)
+    if five or hour:
+        return five, hour
+    created = _usage_int(usage, "cache_creation_input_tokens")
+    if _CACHE_TTL == "1h":
+        return 0, created
+    return created, 0
+
+
+def activate_compose_usage() -> ComposeUsage:
+    ledger = ComposeUsage()
+    _usage_ledger.set(ledger)
+    return ledger
+
+
+def format_compose_usage(ledger: ComposeUsage | None) -> str:
+    if ledger is None or ledger.calls == 0:
+        return "[usage] no compose calls"
+    total_in = (
+        ledger.input_tokens
+        + ledger.cache_write_5m
+        + ledger.cache_write_1h
+        + ledger.cache_read_tokens
+    )
+    return (
+        "[usage] "
+        f"calls={ledger.calls} "
+        f"input={ledger.input_tokens} "
+        f"cache_write_5m={ledger.cache_write_5m} "
+        f"cache_write_1h={ledger.cache_write_1h} "
+        f"cache_read={ledger.cache_read_tokens} "
+        f"output={ledger.output_tokens} "
+        f"total_in={total_in} "
+        f"est=${ledger.cost_usd():.2f} "
+        f"(same tokens without cache ${ledger.uncached_cost_usd():.2f})"
+    )
+
+
+def _drop_cache_ttl(system: list[dict]) -> None:
+    global _CACHE_TTL
+    _CACHE_TTL = ""
+    for block in system:
+        control = block.get("cache_control")
+        if isinstance(control, dict):
+            control.pop("ttl", None)
+
+
+def _complete_text(
+    client: anthropic.Anthropic,
+    prompt: str,
+    *,
+    max_tokens: int,
+    label: str,
+    system: list[dict] | None = None,
+) -> str:
     from .recovery import run_attempts
 
     def _call(_attempt: int) -> str:
-        msg = client.messages.create(
-            model=MODEL,
-            max_tokens=max_tokens,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return msg.content[0].text
+        kwargs: dict = {
+            "model": MODEL,
+            "max_tokens": max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if system:
+            kwargs["system"] = system
+        try:
+            msg = client.messages.create(**kwargs)
+        except anthropic.BadRequestError as exc:
+            if system and "ttl" in str(exc).lower():
+                print("[usage] 1h cache ttl rejected; falling back to 5m", flush=True)
+                _drop_cache_ttl(system)
+                kwargs["system"] = system
+                msg = client.messages.create(**kwargs)
+            else:
+                raise
+        ledger = _usage_ledger.get()
+        if ledger is not None and getattr(msg, "usage", None) is not None:
+            ledger.add(msg.usage)
+            print(
+                f"[usage] {label}: "
+                f"in={_usage_int(msg.usage, 'input_tokens')} "
+                f"cache_write={_usage_int(msg.usage, 'cache_creation_input_tokens')} "
+                f"cache_read={_usage_int(msg.usage, 'cache_read_input_tokens')} "
+                f"out={_usage_int(msg.usage, 'output_tokens')} "
+                f"stop={getattr(msg, 'stop_reason', '')}",
+                flush=True,
+            )
+        return _message_text(msg)
 
     return run_attempts(label, _call)
+
+
+def _message_text(msg: object) -> str:
+    """Join text blocks. Skip a leading thinking block if the model returns one."""
+    content = getattr(msg, "content", None) or []
+    parts: list[str] = []
+    for block in content:
+        kind = block.get("type") if isinstance(block, dict) else getattr(block, "type", None)
+        if kind != "text":
+            continue
+        text = block.get("text") if isinstance(block, dict) else getattr(block, "text", "")
+        if text:
+            parts.append(text)
+    return "\n".join(parts)
 
 
 def _complete_json(
@@ -512,6 +719,7 @@ def _complete_json(
     max_tokens: int,
     label: str,
     fallback: dict,
+    system: list[dict] | None = None,
 ) -> dict:
     text = ""
     for attempt in range(1, 4):
@@ -520,11 +728,16 @@ def _complete_json(
             prompt,
             max_tokens=max_tokens,
             label=f"{label} request {attempt}",
+            system=system,
         )
         try:
             return parse_compose_json(text)
         except json.JSONDecodeError as exc:
-            print(f"[recover] {label} JSON attempt {attempt}/3 failed: {exc}", flush=True)
+            preview = " ".join(text.split())[:160]
+            print(
+                f"[recover] {label} JSON attempt {attempt}/3 failed: {exc} :: {preview}",
+                flush=True,
+            )
     fallback = dict(fallback)
     flags = list(fallback.get("flags") or [])
     if "parse:error" not in flags:
@@ -592,6 +805,7 @@ def compose_team_section_weekly(
             max_tokens=TEAM_MAX_TOKENS,
             label=f"{team.slug} weekly",
             fallback=fallback,
+            system=team_weekly_system(),
         )
         data.setdefault("is_empty", False)
         data.setdefault("flags", [])
@@ -614,12 +828,35 @@ def compose_team_section_weekly(
     )
 
 
+_EDITION_TITLE_TAIL = re.compile(
+    r"\s*:?\s*(?:(?:preseason|training camp)\s+)?week\s+\d+\s+recap\s*$",
+    re.I,
+)
+
+
+def _clean_edition_title(raw: str) -> str:
+    text = _clean_prose(raw).strip().strip("\"'“”")
+    text = re.sub(r"\s+", " ", text.split("\n", 1)[0]).strip()
+    text = _EDITION_TITLE_TAIL.sub("", text).strip(" :.-")
+    if not text or len(text) > 72 or text.endswith((".", "!", "?")):
+        return ""
+    words = text.split()
+    if len(words) < 2 or len(words) > 8:
+        return ""
+    if re.fullmatch(
+        r"(?:preseason |training camp )?week\s+\d+\s+recap", text, re.I
+    ):
+        return ""
+    return text
+
+
 def _sanitize_league(body: str, footnotes: object, header: dict | None = None) -> dict:
     out: dict = {
         "body": _clean_prose(body),
         "footnotes": _sanitize_footnotes(footnotes),
     }
     header = header or {}
+    edition_title = _clean_edition_title(str(header.get("edition_title") or ""))
     hook = _clean_prose(str(header.get("hook") or "")).strip()
     deck = _clean_prose(str(header.get("deck") or "")).strip()
     storylines = [
@@ -627,6 +864,8 @@ def _sanitize_league(body: str, footnotes: object, header: dict | None = None) -
         for s in (header.get("storylines") or [])
         if isinstance(s, str) and s.strip()
     ][:5]
+    if edition_title:
+        out["edition_title"] = edition_title
     if hook:
         out["hook"] = hook
     if deck:
@@ -661,6 +900,7 @@ def compose_league_section_weekly(
         max_tokens=2000,
         label="league weekly",
         fallback={"body": empty_body, "footnotes": []},
+        system=league_weekly_system(),
     )
     return _sanitize_league(
         (data.get("body") or empty_body).strip(),
@@ -675,6 +915,7 @@ def compose_issue_weekly(
     slug_to_id: dict[str, str],
     *,
     prior_context: str = "",
+    prior_by_slug: dict[str, str] | None = None,
 ) -> tuple[dict, list[dict]]:
     from .weekly_input import build_league_weekly_input, build_team_weekly_input
 
@@ -701,7 +942,7 @@ def compose_issue_weekly(
                 team,
                 team_input,
                 weekly_issue_date,
-                prior_context=prior_context,
+                prior_context=(prior_by_slug or {}).get(team.slug, ""),
             )
             section["sort_order"] = sort
             section["team_slug"] = team.slug

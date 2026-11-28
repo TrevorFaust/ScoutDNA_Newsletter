@@ -6,9 +6,11 @@ from datetime import date, datetime
 import anthropic
 
 from .compose import (
+    activate_compose_usage,
     compose_issue_weekly,
     compose_league_section_weekly,
     compose_team_section_weekly,
+    format_compose_usage,
     scrub_internal_flag_names,
 )
 from .recovery import (
@@ -23,7 +25,7 @@ from .db import get_client
 from .storage import (
     _issue_title,
     ensure_issue,
-    fetch_prior_weekly_context,
+    fetch_prior_weekly_briefs,
     fetch_team_id_map,
     log_pipeline_run,
     save_sections,
@@ -67,9 +69,10 @@ def _repair_weekly_leaks(
     league_footnotes: list | None,
     issue_date: date,
     slug_to_id: dict[str, str],
-    prior_context: str,
+    prior_by_slug: dict[str, str],
     *,
     allow_league: bool,
+    league_prior: str = "",
 ) -> tuple[str | None, list | None]:
     """Recompose only the sections that still contain internal field names."""
     errors: list[str] = []
@@ -105,7 +108,7 @@ def _repair_weekly_leaks(
                 team,
                 team_input,
                 issue_date,
-                prior_context=prior_context,
+                prior_context=prior_by_slug.get(slug, ""),
                 forbid_tokens=sorted(tokens),
             )
             _replace_team_section(sections, slug, section)
@@ -120,7 +123,7 @@ def _repair_weekly_leaks(
                 client,
                 league_input,
                 issue_date,
-                prior_context=prior_context,
+                prior_context=league_prior,
                 forbid_tokens=sorted(league_tokens),
             )
             league_text = league["body"]
@@ -131,7 +134,7 @@ def _repair_weekly_leaks(
 def _header_fields(league: dict) -> dict:
     return {
         key: league[key]
-        for key in ("hook", "deck", "storylines")
+        for key in ("edition_title", "hook", "deck", "storylines")
         if league.get(key)
     }
 
@@ -156,7 +159,7 @@ def main() -> None:
     parser.add_argument(
         "--league",
         action="store_true",
-        help="Recompose only the league-wide opener and edition header (hook, deck, storylines).",
+        help="Recompose only the league-wide opener and edition header (edition title, hook, deck, storylines).",
     )
     args = parser.parse_args()
 
@@ -196,7 +199,8 @@ def main() -> None:
         },
     )
 
-    prior_context = fetch_prior_weekly_context(issue_date)
+    league_prior, prior_by_slug = fetch_prior_weekly_briefs(issue_date)
+    ledger = activate_compose_usage()
 
     try:
         issue = ensure_issue(issue_date, "weekly")
@@ -214,7 +218,7 @@ def main() -> None:
                 client,
                 build_league_weekly_input(issue_date, slug_to_id),
                 issue_date,
-                prior_context=prior_context,
+                prior_context=league_prior,
             )
             sb.table(ISSUES).update(
                 {
@@ -223,6 +227,11 @@ def main() -> None:
                     **_header_fields(league),
                 }
             ).eq("id", issue_id).execute()
+            if league.get("edition_title"):
+                print(
+                    f"[weekly] edition title: {league['edition_title']}",
+                    flush=True,
+                )
             print(f"[weekly] league opener updated for {issue_date}", flush=True)
             return
 
@@ -242,7 +251,7 @@ def main() -> None:
                         team,
                         team_input,
                         issue_date,
-                        prior_context=prior_context,
+                        prior_context=prior_by_slug.get(team.slug, ""),
                     )
                     section["sort_order"] = sort
                     section["team_slug"] = team.slug
@@ -254,7 +263,8 @@ def main() -> None:
                 teams,
                 issue_date,
                 slug_to_id,
-                prior_context=prior_context,
+                prior_context=league_prior,
+                prior_by_slug=prior_by_slug,
             )
             league_text = league["body"]
             league_footnotes = league.get("footnotes") or []
@@ -268,8 +278,9 @@ def main() -> None:
             league_footnotes,
             issue_date,
             slug_to_id,
-            prior_context,
+            prior_by_slug,
             allow_league=league_text is not None,
+            league_prior=league_prior,
         )
 
         sb.table(ISSUES).update({"title": _issue_title(issue_date, "weekly")}).eq(
@@ -346,6 +357,8 @@ def main() -> None:
             "compose", issue_date, "failed", error_message=str(e), details={"mode": "weekly"}
         )
         raise
+    finally:
+        print(format_compose_usage(ledger), flush=True)
 
 
 if __name__ == "__main__":

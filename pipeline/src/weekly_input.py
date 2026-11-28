@@ -26,7 +26,12 @@ from .dedupe import cluster_items
 from .league_feed import cluster_league_feed, extract_league_feed_items
 from .storage import fetch_raw_items_for_range
 from .teams import Team
-from .weekly_window import content_day_label, content_dates_for_week, recap_label
+from .weekly_window import (
+    content_day_label,
+    content_dates_for_week,
+    nfl_week_number,
+    recap_label,
+)
 
 MAX_TEAM_CLUSTERS = 18
 MAX_LEAGUE_CLUSTERS = 14
@@ -259,9 +264,11 @@ def build_game_box(
     team: Team,
     usage_window: dict[str, Any],
     usage_by_name: dict[str, dict[str, Any]],
+    *,
+    through_week: int | None = None,
 ) -> dict[str, Any] | None:
     """Fact block for the latest completed game: score + named skill lines."""
-    game = latest_team_game(team.abbrev.upper())
+    game = latest_team_game(team.abbrev.upper(), through_week=through_week)
     pos_rank = {"QB": 0, "RB": 1, "WR": 2, "TE": 3}
     skill: list[dict[str, Any]] = []
     ranked = sorted(
@@ -336,6 +343,7 @@ def build_story_arcs(
     If a named player was previewed to play and skill_usage has their box, that
     box is the outcome even when no later cluster names them.
     """
+    del usage_window  # The week's window already rides on game_box.
     if not topic_clusters or not player_names:
         return []
     full_names, unique_last = _name_index(player_names)
@@ -393,8 +401,6 @@ def build_story_arcs(
                 }
                 if usage_line:
                     payload["outcome"]["skill_usage_line"] = usage_line
-                    if usage_window:
-                        payload["outcome"]["window"] = usage_window
                 arcs.append(payload)
                 continue
 
@@ -412,8 +418,6 @@ def build_story_arcs(
                     "skill_usage_line": usage_line,
                 },
             }
-            if usage_window:
-                payload["outcome"]["window"] = usage_window
             arcs.append(payload)
 
     arcs.sort(key=lambda a: a["outcome"]["days"][-1] if a["outcome"]["days"] else "")
@@ -427,6 +431,7 @@ def build_play_sit_payoffs(
     usage_window: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Named play/sit previews that now have a skill_usage box. Required closers."""
+    del usage_window  # The week's window already rides on game_box.
     if not topic_clusters or not usage_by_name:
         return []
     full_names, unique_last = _name_index(player_names)
@@ -450,8 +455,6 @@ def build_play_sit_payoffs(
                 "result": "played",
                 "line": line,
             }
-            if usage_window:
-                item["window"] = usage_window
             payoffs.append(item)
     return payoffs[:MAX_STORY_ARCS]
 
@@ -506,17 +509,17 @@ def build_team_weekly_input(
                 "day_count": len(content_dates) or 1,
                 "day_labels": _day_labels(content_dates),
                 "content_dates": content_dates,
-                "source_urls": (c.get("source_urls") or [])[:6],
+                "source_urls": (c.get("source_urls") or [])[:4],
                 "source_count": c.get("source_count", 1),
                 "tags": c.get("tags", []),
                 "needs_review": c.get("needs_review", False),
-                "raw_titles": c.get("raw_titles", []),
             }
         )
 
     names = skill_player_names(team.abbrev.upper())
+    recap_week = nfl_week_number(weekly_issue_date)
     try:
-        status = team_week_status(team.abbrev.upper())
+        status = team_week_status(team.abbrev.upper(), week=recap_week)
     except Exception as exc:
         print(f"[weekly] {team.abbrev} week status skipped: {exc}", flush=True)
         status = None
@@ -525,16 +528,22 @@ def build_team_weekly_input(
     play_sit_payoffs: list[dict[str, Any]] = []
     game_box = None
     if not on_bye:
-        usage_window, usage_by_name = latest_week_usage_players(team.abbrev.upper())
+        usage_window, usage_by_name = latest_week_usage_players(
+            team.abbrev.upper(), through_week=recap_week
+        )
         story_arcs = build_story_arcs(topic_clusters, names, usage_by_name, usage_window)
         play_sit_payoffs = build_play_sit_payoffs(
             topic_clusters, names, usage_by_name, usage_window
         )
-        game_box = build_game_box(team, usage_window, usage_by_name)
+        game_box = build_game_box(
+            team, usage_window, usage_by_name, through_week=recap_week
+        )
     for cluster in topic_clusters:
         cluster.pop("content_dates", None)
 
-    injuries = _fetch_skill_injuries(team.abbrev.upper())
+    injuries = _fetch_skill_injuries(
+        team.abbrev.upper(), max_week=nfl_week_number(weekly_issue_date)
+    )
 
     out: dict[str, Any] = {
         "team_slug": team.slug,
@@ -544,7 +553,9 @@ def build_team_weekly_input(
     if on_bye:
         bye = dict(status or {})
         try:
-            bye["season_usage"] = season_usage_summary(team.abbrev.upper())
+            bye["season_usage"] = season_usage_summary(
+                team.abbrev.upper(), through_week=recap_week
+            )
         except Exception as exc:
             print(f"[weekly] {team.abbrev} season usage skipped: {exc}", flush=True)
         out["bye_week"] = bye

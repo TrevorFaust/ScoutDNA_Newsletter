@@ -237,6 +237,73 @@ def fetch_daily_issues_with_sections(issue_dates: list[date]) -> dict[str, dict]
     return out
 
 
+def fetch_prior_weekly_briefs(
+    weekly_issue_date: date,
+) -> tuple[str, dict[str, str]]:
+    """Last week's league opener, plus each club's own intro.
+
+    A team prompt should see only that club's prior section. The old combined
+    brief pasted a dozen other teams into every call.
+    """
+    row = _prior_weekly_issue(weekly_issue_date)
+    if not row:
+        return "", {}
+    league = (row.get("league_section") or "").strip()
+    league_brief = ""
+    if league:
+        league_brief = (
+            "Last week's league opener already covered this. "
+            "Do NOT repeat unless this week's inputs show a clear NEW development:\n"
+            f"{league[:500]}"
+        )
+    id_to_slug = {v: k for k, v in fetch_team_id_map().items()}
+    secs = (
+        get_client()
+        .table(SECTIONS)
+        .select("team_id, intro_paragraphs")
+        .eq("issue_id", row["id"])
+        .execute()
+    )
+    by_slug: dict[str, str] = {}
+    for sec in secs.data or []:
+        slug = id_to_slug.get(sec.get("team_id"))
+        text = (sec.get("intro_paragraphs") or "").strip()
+        if not slug or len(text) <= 40:
+            continue
+        by_slug[slug] = (
+            "Last week's section for this club already covered the following. "
+            "Do NOT repeat unless this week's inputs show a clear NEW development:\n"
+            f"{text[:280]}"
+        )
+    return league_brief, by_slug
+
+
+def _prior_weekly_issue(weekly_issue_date: date) -> dict | None:
+    prev_slug = _issue_slug(weekly_issue_date - timedelta(days=7), "weekly")
+    sb = get_client()
+    prev = (
+        sb.table(ISSUES)
+        .select("id, league_section")
+        .eq("slug", prev_slug)
+        .eq("issue_type", "weekly")
+        .limit(1)
+        .execute()
+    )
+    if not prev.data:
+        prev = (
+            sb.table(ISSUES)
+            .select("id, league_section")
+            .eq("issue_type", "weekly")
+            .lt("issue_date", weekly_issue_date.isoformat())
+            .order("issue_date", desc=True)
+            .limit(1)
+            .execute()
+        )
+    if not prev.data:
+        return None
+    return prev.data[0]
+
+
 def fetch_prior_weekly_context(weekly_issue_date: date, *, max_snippets: int = 6) -> str:
     """Prior weekly edition — avoid repeating last week's recap themes."""
     prev_slug = _issue_slug(weekly_issue_date - timedelta(days=7), "weekly")

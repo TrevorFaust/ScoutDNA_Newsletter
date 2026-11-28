@@ -668,11 +668,13 @@ def usage_team_abbrs(team_abbr: str) -> list[str]:
     return list(USAGE_TEAM_ALIASES.get(key, (key,)))
 
 
-def _fetch_skill_usage(team_abbr: str) -> dict[str, Any] | None:
+def _fetch_skill_usage(
+    team_abbr: str, *, through_week: int | None = None
+) -> dict[str, Any] | None:
     sb = get_client()
     abbrs = usage_team_abbrs(team_abbr)
     try:
-        resp = (
+        query = (
             sb.table("player_week_usage")
             .select(
                 "season,season_type,week,player_name,position,offense_snaps,snap_pct,"
@@ -685,9 +687,11 @@ def _fetch_skill_usage(team_abbr: str) -> dict[str, Any] | None:
             .eq("season", USAGE_SEASON)
             .in_("team_abbr", abbrs)
             .order("week")
-            .limit(200)
-            .execute()
+            .limit(800)
         )
+        if through_week is not None:
+            query = query.lte("week", through_week)
+        resp = query.execute()
         rows = resp.data or []
     except Exception:
         return None
@@ -828,12 +832,14 @@ def _fetch_skill_usage(team_abbr: str) -> dict[str, Any] | None:
     }
 
 
-def latest_team_game(team_abbr: str) -> dict[str, Any] | None:
+def latest_team_game(
+    team_abbr: str, *, through_week: int | None = None
+) -> dict[str, Any] | None:
     """Latest completed nflverse game for this club (scores + yards allowed)."""
     sb = get_client()
     abbrs = usage_team_abbrs(team_abbr)
     try:
-        resp = (
+        query = (
             sb.table("team_week_results")
             .select(
                 "season,season_type,week,team_abbr,opponent_abbr,gameday,home,"
@@ -845,8 +851,10 @@ def latest_team_game(team_abbr: str) -> dict[str, Any] | None:
             .not_.is_("points_for", "null")
             .order("week", desc=True)
             .limit(8)
-            .execute()
         )
+        if through_week is not None:
+            query = query.lte("week", through_week)
+        resp = query.execute()
         rows = resp.data or []
     except Exception:
         return None
@@ -998,9 +1006,10 @@ def _record(rows: list[dict[str, Any]]) -> str:
     return f"{w}-{l}" + (f"-{t}" if t else "")
 
 
-def team_week_status(team_abbr: str) -> dict[str, Any] | None:
-    """Did this club play in the current league week? On a bye: record plus division rivals' results."""
-    week = current_league_week()
+def team_week_status(team_abbr: str, *, week: int | None = None) -> dict[str, Any] | None:
+    """Did this club play in the given week? On a bye: record plus division rivals' results."""
+    if week is None:
+        week = current_league_week()
     if week is None:
         return None
     try:
@@ -1057,9 +1066,11 @@ def team_week_status(team_abbr: str) -> dict[str, Any] | None:
     return out
 
 
-def season_usage_summary(team_abbr: str, *, limit: int = 8) -> list[dict[str, Any]]:
+def season_usage_summary(
+    team_abbr: str, *, limit: int = 8, through_week: int | None = None
+) -> list[dict[str, Any]]:
     """Year-to-date skill usage per player: games, avg snap share, target and carry share, PPR per game."""
-    rows = (
+    query = (
         get_client()
         .table("player_week_usage")
         .select("player_name, position, week, snap_pct, targets, team_targets, carries, team_carries, fantasy_points_ppr")
@@ -1067,10 +1078,10 @@ def season_usage_summary(team_abbr: str, *, limit: int = 8) -> list[dict[str, An
         .eq("season_type", "REG")
         .in_("team_abbr", list(usage_team_abbrs(team_abbr)))
         .in_("position", ["QB", "RB", "WR", "TE"])
-        .execute()
-        .data
-        or []
     )
+    if through_week is not None:
+        query = query.lte("week", through_week)
+    rows = query.execute().data or []
     acc: dict[str, dict[str, Any]] = {}
     for r in rows:
         a = acc.setdefault(
@@ -1233,7 +1244,10 @@ def league_week_board(issue_date: date) -> dict[str, Any] | None:
     try:
         inj_rows = (
             sb.table("player_injury_status")
-            .select("player_name, team_abbr, position, status, injury_type, injury_detail, return_date, short_comment")
+            .select(
+                "player_name, team_abbr, position, status, injury_type, injury_detail, "
+                "return_date, short_comment, nfl_week"
+            )
             .eq("season", USAGE_SEASON)
             .in_("position", ["QB", "RB", "WR", "TE"])
             .execute()
@@ -1243,6 +1257,8 @@ def league_week_board(issue_date: date) -> dict[str, Any] | None:
     except Exception:
         inj_rows = []
     for r in inj_rows:
+        if r.get("nfl_week") and int(r["nfl_week"]) > week:
+            continue
         status = (r.get("status") or "").upper()
         serious = any(s in status for s in ("OUT", "DOUBTFUL", "RESERVE", "IR"))
         if not serious and "QUESTIONABLE" not in status:
@@ -1330,12 +1346,14 @@ def _bye_team_top_players(
     return out
 
 
-def next_team_game(team_abbr: str) -> dict[str, Any] | None:
+def next_team_game(
+    team_abbr: str, *, after_week: int | None = None
+) -> dict[str, Any] | None:
     """Next scheduled game (or bye) with the opponent's defense to date, for matchup takes."""
-    latest = latest_team_game(team_abbr)
+    latest = latest_team_game(team_abbr, through_week=after_week)
     if not latest or latest.get("season_type") != "REG":
         return None
-    current = current_league_week() or int(latest["week"])
+    current = after_week if after_week is not None else (current_league_week() or int(latest["week"]))
     week = current + 1
     sb = get_client()
     try:
@@ -1386,9 +1404,11 @@ def next_team_game(team_abbr: str) -> dict[str, Any] | None:
     return out
 
 
-def latest_week_usage_players(team_abbr: str) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+def latest_week_usage_players(
+    team_abbr: str, *, through_week: int | None = None
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     """Latest usage window plus compact rows keyed by player name."""
-    usage = _fetch_skill_usage(team_abbr)
+    usage = _fetch_skill_usage(team_abbr, through_week=through_week)
     if not usage:
         return {}, {}
     window = usage.get("window") or {}
@@ -1404,7 +1424,9 @@ INJURY_SKILL_POS = frozenset({"QB", "RB", "WR", "TE", "FB"})
 INJURY_SKIP_STATUS = frozenset({"ACTIVE", "PROBABLE"})
 
 
-def _fetch_skill_injuries(team_abbr: str, *, limit: int = 12) -> list[dict[str, Any]] | None:
+def _fetch_skill_injuries(
+    team_abbr: str, *, limit: int = 12, max_week: int | None = None
+) -> list[dict[str, Any]] | None:
     """ESPN injury board rows for this team's fantasy skill players."""
     abbr = _canon_team(team_abbr)
     aliases = USAGE_TEAM_ALIASES.get(abbr, (abbr,))
@@ -1426,6 +1448,11 @@ def _fetch_skill_injuries(team_abbr: str, *, limit: int = 12) -> list[dict[str, 
         rows.extend(batch)
     if not rows:
         return None
+    # The board is a snapshot. A later week's sync must not narrate an earlier recap.
+    if max_week is not None:
+        board_weeks = [int(r["nfl_week"]) for r in rows if r.get("nfl_week")]
+        if board_weeks and max(board_weeks) > max_week:
+            return None
 
     scored: list[tuple[int, dict[str, Any]]] = []
     for row in rows:
@@ -1492,7 +1519,9 @@ def _fetch_depth_by_team(team_abbr: str) -> list[dict]:
         return []
 
 
-def load_compose_context(team: Team) -> str:
+def build_compose_context_block(
+    team: Team, *, through_week: int | None = None
+) -> dict[str, Any]:
     abbr = team.abbrev.upper()
     block: dict[str, Any] = {"team_abbr": abbr, "team_name": team.name}
 
@@ -1563,22 +1592,28 @@ def load_compose_context(team: Team) -> str:
     if depth:
         block["depth_chart_ol_def"] = depth
 
-    usage = _fetch_skill_usage(abbr)
+    usage = _fetch_skill_usage(abbr, through_week=through_week)
     if usage:
         usage = {k: v for k, v in usage.items() if k != "latest_week_full"}
         block["skill_usage"] = usage
-    latest_game = latest_team_game(abbr)
+    latest_game = latest_team_game(abbr, through_week=through_week)
     if latest_game:
         block["latest_game"] = latest_game
-    next_game = next_team_game(abbr)
+    next_game = next_team_game(abbr, after_week=through_week)
     if next_game:
         block["next_game"] = next_game
     if injuries:
         block["injury_status"] = injuries
 
     if len(block) <= 2:
-        return ""
+        return {}
+    return block
 
+
+def load_compose_context(team: Team) -> str:
+    block = build_compose_context_block(team)
+    if not block:
+        return ""
     return (
         "Authoritative team context. Offseason rosters are volatile until 53-man cuts; "
         "player_experience and draft_capital_2026 are for fact-checking only — do not echo years "
@@ -1646,3 +1681,125 @@ def load_compose_context(team: Team) -> str:
         "80/20 backfield is not a committee:\n"
         + json.dumps(block, indent=2, default=str)
     )
+
+
+_WEEKLY_DRAFT_POS = {
+    "QB", "RB", "FB", "WR", "TE",
+    "OL", "OT", "OG", "C", "G", "T", "IOL",
+}
+
+_TREND_KEYS = (
+    "ppr_by_week",
+    "ppr_delta",
+    "target_delta",
+    "target_share",
+    "air_yards_share",
+    "rb_rush_share",
+)
+
+
+def slim_weekly_context(block: dict[str, Any], weekly_input: dict[str, Any]) -> dict[str, Any]:
+    """Weekly compose context with each fact once.
+
+    The week's box score lives on weekly_input.game_box. This block keeps the
+    season trend, the roster, and the next opponent, and leaves out the second
+    copy of the same game, the same injury board, and preseason-only tables.
+    """
+    if not block:
+        return {}
+    played = bool(weekly_input.get("game_box"))
+    bye = bool(weekly_input.get("bye_week"))
+    usage = block.get("skill_usage") or {}
+    season_type = ((usage.get("window") or {}).get("season_type") or "").upper()
+    in_season = season_type in ("REG", "POST") or played or bye
+
+    out: dict[str, Any] = {
+        "team_abbr": block.get("team_abbr"),
+        "team_name": block.get("team_name"),
+    }
+    if block.get("coaching_2026"):
+        out["coaching_2026"] = block["coaching_2026"]
+
+    roster = []
+    for row in block.get("skill_roster") or []:
+        item = {
+            key: row[key]
+            for key in ("name", "pos", "depth", "years_exp")
+            if row.get(key) is not None
+        }
+        if item:
+            roster.append(item)
+    if roster:
+        out["skill_roster"] = roster
+
+    if block.get("name_collisions"):
+        out["name_collisions"] = block["name_collisions"]
+
+    depth = []
+    for row in block.get("fantasy_skill_depth") or []:
+        item = {key: row[key] for key in ("slot", "name", "notes") if row.get(key)}
+        if item:
+            depth.append(item)
+    if depth:
+        out["fantasy_skill_depth"] = depth
+    if block.get("skill_position_battles"):
+        out["skill_position_battles"] = block["skill_position_battles"]
+
+    trench = []
+    for row in block.get("depth_chart_ol_def") or []:
+        item = {
+            key: row[key]
+            for key in ("player_name", "pos_abb", "pos_rank")
+            if row.get(key) is not None
+        }
+        if item:
+            trench.append(item)
+    if trench:
+        out["depth_chart_ol_def"] = trench
+
+    if block.get("next_game"):
+        out["next_game"] = block["next_game"]
+    if not played and not bye and block.get("latest_game"):
+        out["latest_game"] = block["latest_game"]
+
+    if not in_season and block.get("team_stats_2025"):
+        out["team_stats_2025"] = block["team_stats_2025"]
+
+    draft = block.get("draft_capital_2026") or {}
+    if draft and not in_season:
+        out["draft_capital_2026"] = draft
+    elif draft:
+        kept = {
+            name: meta
+            for name, meta in draft.items()
+            if (meta.get("pos") or "").upper() in _WEEKLY_DRAFT_POS
+        }
+        if kept:
+            out["draft_capital_2026"] = kept
+
+    if usage:
+        slim_usage: dict[str, Any] = {}
+        if usage.get("window"):
+            slim_usage["window"] = usage["window"]
+        if usage.get("flags"):
+            slim_usage["flags"] = usage["flags"]
+        if usage.get("season_to_date"):
+            slim_usage["season_to_date"] = usage["season_to_date"]
+        if played or bye:
+            trends = []
+            for row in usage.get("latest_week") or []:
+                item = {"name": row.get("name"), "pos": row.get("pos")}
+                for key in _TREND_KEYS:
+                    if bye and key in ("ppr_delta", "target_delta"):
+                        continue
+                    if row.get(key) is not None:
+                        item[key] = row[key]
+                if len(item) > 2:
+                    trends.append(item)
+            if trends:
+                slim_usage["trends"] = trends
+        elif usage.get("latest_week"):
+            slim_usage["latest_week"] = usage["latest_week"]
+        if slim_usage:
+            out["skill_usage"] = slim_usage
+    return out
