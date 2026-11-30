@@ -6,7 +6,8 @@ permissions:
 
 on:
   schedule:
-    # 7:00 AM Pacific. 14:00 UTC is 7am PDT and 6am PST, after the 1am collect and 3am Tuesday compose.
+    # 6:00 AM Pacific standard time, 7:00 AM during daylight saving.
+    # After the 3:00 AM pipeline. Restarts collect or sync if that run never started or failed.
     - cron: "0 14 * * *"
   workflow_dispatch:
 

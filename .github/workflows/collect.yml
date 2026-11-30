@@ -2,11 +2,14 @@ name: Daily pipeline
 
 permissions:
   contents: write
+  actions: read
 
 on:
   schedule:
-    # 1:00 AM Pacific (issue date = yesterday PT). 08:00 UTC = PDT; use 09:00 UTC Nov-Mar (PST).
-    - cron: "0 8 * * *"
+    # 11:00 UTC = 3:00 AM Pacific standard time, 4:00 AM during daylight saving.
+    # Collect and compose can run for hours, so this starts before the 5:00 AM jobs.
+    # A task on this PC also starts the workflow at 3:00 AM local.
+    - cron: "0 11 * * *"
   workflow_dispatch:
     inputs:
       issue_date:
@@ -30,7 +33,37 @@ on:
         default: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.day.outputs.skip }}
+    steps:
+      - name: Skip when this Pacific day already succeeded
+        id: day
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          TODAY=$(TZ=America/Los_Angeles date +%F) || exit 0
+          if ! gh run list --repo "${{ github.repository }}" --workflow "Daily pipeline" --limit 20 --json databaseId,conclusion,createdAt > /tmp/runs.json; then
+            echo "Could not read recent runs. Continuing."
+            exit 0
+          fi
+          while IFS="$(printf '\t')" read -r id conclusion created; do
+            [ "$id" = "${{ github.run_id }}" ] && continue
+            [ "$conclusion" = "success" ] || continue
+            day=$(TZ=America/Los_Angeles date -d "$created" +%F) || continue
+            if [ "$day" = "$TODAY" ]; then
+              echo "A pipeline already succeeded on $TODAY. Skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done < <(jq -r '.[] | "\(.databaseId)\t\(.conclusion)\t\(.createdAt)"' /tmp/runs.json)
+
   pipeline:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 480
     steps:

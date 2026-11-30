@@ -5,7 +5,7 @@ permissions:
 
 on:
   schedule:
-    # 3:00 AM Pacific ≈ 10:00 UTC (PDT). Syncs boxes, then Tuesday composes the weekly recap.
+    # 2:00 AM Pacific standard time, 3:00 AM during daylight saving. Before the 3:00 AM pipeline.
     - cron: "0 10 * * *"
   workflow_dispatch:
     inputs:
