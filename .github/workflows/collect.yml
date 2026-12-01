@@ -90,10 +90,16 @@ jobs:
           FORCE_DAILY="${{ github.event.inputs.force_daily_compose }}"
           FORCE_WEEKLY="${{ github.event.inputs.force_weekly_compose }}"
           EXTRA=""
-          # Tuesday 1am also ingests today's window (Monday Night Football talk).
-          # Weekly LLM compose waits for the 3am PT nflverse sync, not this job.
-          if [ -z "${{ github.event.inputs.issue_date }}" ] && [ "$DOW" = "2" ]; then
+          # Tuesday also ingests today's window (Monday Night Football talk).
+          # Weekly compose runs at the end of this job, after collect, not before it.
+          echo "dow=$DOW" >> "$GITHUB_OUTPUT"
+          if [ -z "${{ github.event.inputs.issue_date }}" ] && [ "$DOW" = "2" ] && [ "$FORCE_DAILY" != "true" ] && [ "$FORCE_WEEKLY" != "true" ]; then
             EXTRA="$TODAY"
+            echo "weekly=true" >> "$GITHUB_OUTPUT"
+            echo "weekly_date=$TODAY" >> "$GITHUB_OUTPUT"
+          else
+            echo "weekly=false" >> "$GITHUB_OUTPUT"
+            echo "weekly_date=" >> "$GITHUB_OUTPUT"
           fi
           if [ "$FORCE_DAILY" = "true" ]; then
             echo "compose=daily" >> "$GITHUB_OUTPUT"
@@ -146,6 +152,18 @@ jobs:
           if [ -n "${{ steps.mode.outputs.extra_date }}" ]; then
             python -m src.run_with_recovery --label "camp signals ${{ steps.mode.outputs.extra_date }}" -- python -m src.run_extract_camp_signals --date "${{ steps.mode.outputs.extra_date }}"
           fi
+      - name: Sync usage, then compose weekly
+        if: github.event.inputs.skip_compose != 'true' && steps.mode.outputs.weekly == 'true'
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          NEWSLETTER_TIMEZONE: America/Los_Angeles
+        run: |
+          cd pipeline
+          python -m src.run_with_recovery --label "nflverse sync" -- python -m src.run_sync_nflverse
+          python -m src.run_with_recovery --label "injury sync" -- python -m src.sync_espn_injuries
+          python -m src.run_with_recovery --label "weekly compose" -- python -m src.run_compose_weekly --date "${{ steps.mode.outputs.weekly_date }}"
       - name: Compose weekly (manual backfill only)
         if: github.event.inputs.skip_compose != 'true' && steps.mode.outputs.compose == 'weekly'
         env:

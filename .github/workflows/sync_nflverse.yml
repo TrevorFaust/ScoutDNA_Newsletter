@@ -76,16 +76,33 @@ jobs:
         run: pip install -r pipeline/requirements.txt
       - name: Resolve Tuesday compose
         id: weekly
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
+          set -uo pipefail
           DOW=$(TZ=America/Los_Angeles date +%u)
           TODAY=$(TZ=America/Los_Angeles date +%Y-%m-%d)
           FORCE="${{ github.event.inputs.force_weekly_compose }}"
           SKIP="${{ github.event.inputs.skip_compose }}"
           echo "issue_date=$TODAY" >> "$GITHUB_OUTPUT"
+          collect_done() {
+            gh run list --repo "${{ github.repository }}" --workflow "Daily pipeline" --limit 20 --json status,conclusion,createdAt > /tmp/collect.json || return 1
+            while IFS="$(printf '\t')" read -r status conclusion created; do
+              day=$(TZ=America/Los_Angeles date -d "$created" +%F) || continue
+              [ "$day" = "$TODAY" ] || continue
+              [ "$status" = "completed" ] && [ "$conclusion" = "success" ] && return 0
+            done < <(jq -r '.[] | "\(.status)\t\(.conclusion // "none")\t\(.createdAt)"' /tmp/collect.json)
+            return 1
+          }
           if [ "$SKIP" = "true" ]; then
             echo "compose=none" >> "$GITHUB_OUTPUT"
-          elif [ "$FORCE" = "true" ] || [ "$DOW" = "2" ]; then
+          elif [ "$FORCE" = "true" ]; then
             echo "compose=weekly" >> "$GITHUB_OUTPUT"
+          elif [ "$DOW" = "2" ] && collect_done; then
+            echo "compose=weekly" >> "$GITHUB_OUTPUT"
+          elif [ "$DOW" = "2" ]; then
+            echo "Collect has not finished for $TODAY. Weekly compose waits for the daily pipeline."
+            echo "compose=none" >> "$GITHUB_OUTPUT"
           else
             echo "compose=none" >> "$GITHUB_OUTPUT"
           fi

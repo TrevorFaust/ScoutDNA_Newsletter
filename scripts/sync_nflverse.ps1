@@ -47,7 +47,21 @@ try {
     Pop-Location
 }
 
+function Test-CollectDone {
+    $latest = Get-ChildItem $LogDir -Filter "daily_collect_*.log" -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if (-not $latest) { return $false }
+    if ($latest.LastWriteTime.Date -ne $nowPt.Date) { return $false }
+    $tail = (Get-Content $latest.FullName -Tail 8) -join "`n"
+    return $tail -match "Done\."
+}
+
 $partial = $RostersOnly -or $DepthOnly -or $CoachingOnly -or $DraftOnly
+if (-not $SkipCompose -and $isTuesdayPt -and -not $partial -and -not (Test-CollectDone)) {
+    Write-Status "failed" "collect-not-finished"
+    exit 1
+}
 if (-not $SkipCompose -and $isTuesdayPt -and -not $partial) {
     Write-Status "composing" "weekly"
     $compose = Join-Path $PSScriptRoot "compose_weekly.ps1"
