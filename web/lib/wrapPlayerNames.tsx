@@ -57,6 +57,48 @@ const FIRST_NAME_STOPWORDS = new Set([
   "ray",
   "will",
 ]);
+/**
+ * Surnames that are also ordinary nouns, verbs, or adjectives
+ * (Black, Cook, Chase, Hill). A bare token chips only when the full
+ * name is already in the section. Roster presence alone must not turn
+ * "Black Friday" into "Yahya Black Friday".
+ */
+const DICTIONARY_SURNAMES = new Set([
+  "baker",
+  "banks",
+  "bell",
+  "black",
+  "chase",
+  "cook",
+  "cross",
+  "day",
+  "fields",
+  "flowers",
+  "hall",
+  "hill",
+  "hunt",
+  "king",
+  "love",
+  "miller",
+  "price",
+  "sharp",
+  "swift",
+  "walker",
+  "ward",
+  "white",
+]);
+/** Next word that keeps the token an English phrase, even after a full-name mention. */
+const SURNAME_NEXT_BLOCK: Record<string, Set<string>> = {
+  black: new Set(["friday", "monday"]),
+  chase: new Set(["down"]),
+  cook: new Set(["off", "out", "up"]),
+  hall: new Set(["of"]),
+  hill: new Set(["top"]),
+  king: new Set(["of"]),
+  love: new Set(["of"]),
+  price: new Set(["of", "tag"]),
+  white: new Set(["flag", "house"]),
+};
 
 /** "J.J." / "AJ" / "A.J" all compact to "aj" so initialed names still match. */
 function tokenKey(token: string): string {
@@ -468,6 +510,21 @@ function buildTeamSurnames(
   return map;
 }
 
+function blockedSurnamePhrase(text: string, i: number, token: string, key: string): boolean {
+  const blocked = SURNAME_NEXT_BLOCK[key];
+  if (!blocked) return false;
+  const next = nextBareTokenAfter(text, i + bareToken(token).length);
+  return !!next && blocked.has(tokenKey(next));
+}
+
+/** Full-name mention wins. Dictionary surnames never expand from the roster alone. */
+function lookupSurname(matcher: ChipMatcher, key: string): PlayerLookupEntry | undefined {
+  const mentioned = matcher.surnames.get(key);
+  if (mentioned) return mentioned;
+  if (DICTIONARY_SURNAMES.has(key) || SURNAME_STOPWORDS.has(key)) return undefined;
+  return matcher.teamSurnames.get(key);
+}
+
 function matchAt(
   text: string,
   i: number,
@@ -485,8 +542,7 @@ function matchAt(
   const key = tokenKey(bareToken(token));
   if (!key || !hasBoundaryAfter(text, i + bareToken(token).length)) return null;
 
-  const bySurname =
-    matcher.surnames.get(key) ?? matcher.teamSurnames.get(key);
+  const bySurname = lookupSurname(matcher, key);
   if (bySurname) {
     const prev = previousToken(text, i);
     if (prev && firstNameMatches(bySurname, prev)) {
@@ -495,6 +551,8 @@ function matchAt(
     }
     // Bare "battle" / "young" / "rush" is prose, not a player surname chip.
     if (SURNAME_STOPWORDS.has(key)) return null;
+    // "Black Friday" stays the holiday game, even on Yahya Black's team page.
+    if (blockedSurnamePhrase(text, i, token, key)) return null;
     if (!bareCityAllowed(key, bySurname, matcher)) return null;
     // Lowercase "bell" in "bell cow" is prose; real surnames are capitalized.
     if (token[0] !== token[0].toUpperCase()) return null;
@@ -520,6 +578,9 @@ function matchAt(
   if (byFirst) {
     // "will" / "drew" / lowercase auxiliaries are never player chips.
     if (FIRST_NAME_STOPWORDS.has(key)) return null;
+    // "Chase" is Ja'Marr's surname and Chase Brown's first name. Bare token
+    // stays put; the full name still chips above.
+    if (DICTIONARY_SURNAMES.has(key)) return null;
     if (token[0] !== token[0].toUpperCase()) return null;
     if (!bareCityAllowed(key, byFirst, matcher)) return null;
     // "Adam Schefter" — next token is a different capitalized surname; do not
@@ -635,8 +696,7 @@ function resolveExactName(text: string, matcher: ChipMatcher): PlayerLookupEntry
   if (!/\s/.test(name)) {
     const key = tokenKey(bareToken(name));
     const entry =
-      matcher.surnames.get(key) ??
-      matcher.teamSurnames.get(key) ??
+      lookupSurname(matcher, key) ??
       matcher.firstNames.get(key) ??
       null;
     return entry && bareCityAllowed(key, entry, matcher) ? entry : null;
