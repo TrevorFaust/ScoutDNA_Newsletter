@@ -6,6 +6,7 @@ import { generateEditionTitle, synopsisFromLeague } from "@/lib/editionTitle";
 import { cleanCopy } from "@/lib/issues";
 import {
   editionBlurb,
+  fitSubstackSubtitle,
   storedEditionPhrase,
   substackDraftTitle,
 } from "@/lib/issueTitle";
@@ -263,7 +264,7 @@ export async function POST(req: NextRequest) {
             issue.hook as string | null,
             issue.deck as string | null
           ) || synopsisFromLeague(issue.league_section as string | null);
-        if (blurb) draftSubtitle = blurb;
+        draftSubtitle = fitSubstackSubtitle(blurb || draftSubtitle);
       }
       const drafted = await createSubstackDraft({
         title: draftTitle,

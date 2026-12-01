@@ -3,6 +3,8 @@
  * Creates / updates drafts only — never calls publish or send endpoints.
  */
 
+import { fitSubstackSubtitle } from "@/lib/issueTitle";
+
 export type SubstackDraftResult = {
   ok: boolean;
   draftId?: string | number;
@@ -131,6 +133,7 @@ export async function createSubstackDraft(input: {
   body: string;
 }): Promise<SubstackDraftResult> {
   const base = publicationBase();
+  const subtitle = fitSubstackSubtitle(input.subtitle || "");
 
   try {
     const draft_bylines = await resolveDraftBylines(base);
@@ -140,7 +143,7 @@ export async function createSubstackDraft(input: {
       headers: headers(),
       body: JSON.stringify({
         draft_title: input.title,
-        draft_subtitle: input.subtitle || "",
+        draft_subtitle: subtitle,
         type: "newsletter",
         draft_bylines,
       }),
@@ -170,7 +173,7 @@ export async function createSubstackDraft(input: {
       headers: headers(),
       body: JSON.stringify({
         draft_title: input.title,
-        draft_subtitle: input.subtitle || "",
+        draft_subtitle: subtitle,
         draft_body: input.body,
         draft_bylines,
       }),

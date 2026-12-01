@@ -176,7 +176,14 @@ export function substackDraftTitle(
   return `${cleaned}: ${weekLabel}`;
 }
 
-function clipBlurb(text: string, max = 340): string {
+/** Substack returns 400 "Subtitle is too long" above this. */
+export const SUBSTACK_SUBTITLE_MAX = 255;
+
+/** Keep a subtitle inside Substack's cap, ending on a sentence when one fits. */
+export function fitSubstackSubtitle(
+  text: string,
+  max = SUBSTACK_SUBTITLE_MAX
+): string {
   const flat = text.replace(/\s+/g, " ").trim();
   if (flat.length <= max) return flat;
   const cut = flat.slice(0, max);
@@ -185,13 +192,16 @@ function clipBlurb(text: string, max = 340): string {
     cut.lastIndexOf("! "),
     cut.lastIndexOf("? ")
   );
-  if (stop > 80) return cut.slice(0, stop + 1).trim();
+  if (stop > 0) return cut.slice(0, stop + 1).trim();
+  const space = cut.lastIndexOf(" ");
+  if (space > 40) return cut.slice(0, space).trim();
   return cut.trim();
 }
 
 /**
- * The line under the title. Hook plus deck, the same short synopsis the
- * site shows on a recap. Deck wins when it already opens with the hook.
+ * The line under the Substack title. Hook plus deck when both fit.
+ * Otherwise the longer of the two that still fits. Substack rejects
+ * a subtitle over 255 characters.
  */
 export function editionBlurb(
   hook: string | null | undefined,
@@ -200,12 +210,19 @@ export function editionBlurb(
   const h = (hook || "").replace(/\s+/g, " ").trim();
   const d = (deck || "").replace(/\s+/g, " ").trim();
   if (!h && !d) return null;
-  if (!h) return clipBlurb(d);
-  if (!d) return clipBlurb(h);
+  if (!h) return fitSubstackSubtitle(d);
+  if (!d) return fitSubstackSubtitle(h);
   const hookKey = h.replace(/[.!?]+$/, "").toLowerCase();
-  if (d.toLowerCase().startsWith(hookKey.slice(0, 32))) return clipBlurb(d);
+  if (d.toLowerCase().startsWith(hookKey.slice(0, 32))) return fitSubstackSubtitle(d);
   const joiner = /[.!?]$/.test(h) ? " " : ". ";
-  return clipBlurb(`${h}${joiner}${d}`);
+  const joined = `${h}${joiner}${d}`;
+  if (joined.length <= SUBSTACK_SUBTITLE_MAX) return joined;
+  const fitting = [d, h].filter((part) => part.length <= SUBSTACK_SUBTITLE_MAX);
+  if (fitting.length) {
+    fitting.sort((a, b) => b.length - a.length);
+    return fitting[0];
+  }
+  return fitSubstackSubtitle(joined);
 }
 
 export function issueDeck(issue: IssueTitleInput): string | null {
