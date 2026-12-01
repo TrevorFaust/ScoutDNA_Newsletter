@@ -367,6 +367,7 @@ Weekly recap rules (override daily "last 24h" where they conflict):
 - REG injuries (hard): inactive / DNP / in-game exit / day-to-day / IR belong in the same beat as the quiet line. Never describe an inactive as "unclear usage." Prefer injury_status notes (and topic_clusters) over inventing play-by-play.
 - topic_clusters include day_count (how many distinct days the story appeared). Higher day_count = more prominent unless the week's game from game_box is the bigger story.
 - game_box (when present): authoritative box for this club's latest completed game. REG/POST: sentence 1 uses opponent and score only. Named players do not need a counting line on every mention; use game_box.skill.line, rb_rush_share, and ppr from sentence 2 on, when the number helps the beat. Never invent.
+- Result (hard): more points won. game_box.game.result is W or L for this club; points_for is this club, points_against is the opponent. week_board.games uses home_pts and away_pts. Write that winner. A 23-20 final means the side with 23 won. Never call the winner a loser or give the winner's score to the losing club.
 - Snap share (hard): do NOT attach snap percent to every player, and never by habit to WRs. Use it only when it is the story: a role jump or collapse versus prior weeks (ppr_by_week / snaps history), an RB split, a returning or injured player's limited workload, or a backup who suddenly played most of the game. A starter at his normal share gets no snap number. At most two snap mentions per section.
 - No stat tails (hard): when a sentence tells a story (a one-handed TD, a celebration, a benching, a comeback), end on the story. Do not bolt "finishing 2 for 42 and a score in 45 percent of snaps" onto it. Put the counting line or PPR in its own clause or in Fantasy lens only if it adds something.
 - Handcuff (hard): a handcuff is the healthy BACKUP to a starter. An injured starter is never "the handcuff"; he is the starter who is out, and his fill-in is the guy managers grab now and the handcuff once he returns. Do not invent phrases like "handcuff-proof" or "handcuff risk."
@@ -756,6 +757,7 @@ def compose_team_section_weekly(
     *,
     prior_context: str = "",
     forbid_tokens: list[str] | None = None,
+    extra_note: str = "",
 ) -> dict:
     if not weekly_input.get("topic_clusters"):
         return normalize_composed_section_weekly(
@@ -778,7 +780,7 @@ def compose_team_section_weekly(
 
     prompt = _build_team_weekly_prompt(
         team, weekly_input, issue_date, prior_context
-    ) + forbid_note(forbid_tokens)
+    ) + forbid_note(forbid_tokens) + (extra_note or "")
     fallback = {
         "intro_paragraphs": None,
         "rookie_paragraph": "",
@@ -882,6 +884,7 @@ def compose_league_section_weekly(
     *,
     prior_context: str = "",
     forbid_tokens: list[str] | None = None,
+    extra_note: str = "",
 ) -> dict:
     from .recovery import forbid_note
 
@@ -893,7 +896,7 @@ def compose_league_section_weekly(
         return _sanitize_league(empty_body, [])
     prompt = _build_league_weekly_prompt(
         league_input, issue_date, prior_context
-    ) + forbid_note(forbid_tokens)
+    ) + forbid_note(forbid_tokens) + (extra_note or "")
     data = _complete_json(
         client,
         prompt,

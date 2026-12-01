@@ -13,6 +13,12 @@ from .compose import (
     format_compose_usage,
     scrub_internal_flag_names,
 )
+from .score_check import (
+    ResultMiss,
+    load_week_games,
+    result_claim_errors,
+    result_note,
+)
 from .recovery import (
     ATTEMPTS,
     exhausted_message,
@@ -38,6 +44,7 @@ from .weekly_window import (
     content_dates_for_week,
     daily_issue_dates_for_week,
     is_weekly_issue_day,
+    nfl_week_number,
 )
 
 
@@ -131,6 +138,136 @@ def _repair_weekly_leaks(
     raise RuntimeError(exhausted_message("weekly compose", errors))
 
 
+def _section_prose(section: dict) -> str:
+    return "\n".join(
+        part
+        for part in (
+            section.get("intro_paragraphs") or "",
+            section.get("fantasy_markdown") or "",
+        )
+        if part
+    )
+
+
+def _league_prose(league: dict) -> str:
+    parts = [
+        league.get("body") or "",
+        league.get("hook") or "",
+        league.get("deck") or "",
+    ]
+    parts.extend(league.get("storylines") or [])
+    return "\n".join(part for part in parts if part)
+
+
+def _collect_result_misses(
+    sections: list[dict],
+    league: dict | None,
+    games: list,
+    teams: list,
+    week: int | None,
+) -> tuple[dict[str, list[ResultMiss]], list[ResultMiss]]:
+    by_slug: dict[str, list[ResultMiss]] = {}
+    for section in sections:
+        slug = section.get("team_slug") or ""
+        misses = result_claim_errors(
+            _section_prose(section),
+            games,
+            teams,
+            week=week,
+            where=slug,
+        )
+        if misses:
+            by_slug[slug] = misses
+    league_misses: list[ResultMiss] = []
+    if league is not None:
+        league_misses = result_claim_errors(
+            _league_prose(league),
+            games,
+            teams,
+            week=week,
+            where="league",
+        )
+    return by_slug, league_misses
+
+
+def _repair_weekly_results(
+    client: anthropic.Anthropic,
+    teams: list,
+    sections: list[dict],
+    league: dict | None,
+    issue_date: date,
+    slug_to_id: dict[str, str],
+    prior_by_slug: dict[str, str],
+    *,
+    league_prior: str = "",
+) -> dict | None:
+    """Recompose any section that names the wrong winner or the wrong score.
+
+    Returns the league dict when the opener was rewritten, otherwise the same
+    dict that was passed in.
+    """
+    games = load_week_games(issue_date)
+    week = nfl_week_number(issue_date)
+    if not games:
+        return league
+    team_by_slug = {team.slug: team for team in teams}
+    for attempt in range(1, 3):
+        by_slug, league_misses = _collect_result_misses(
+            sections, league, games, teams, week
+        )
+        if not by_slug and not league_misses:
+            return league
+        summary = "; ".join(
+            miss.detail
+            for misses in (*by_slug.values(), league_misses)
+            for miss in misses
+        )
+        print(
+            f"[score] result check {attempt}/2: {summary}",
+            flush=True,
+        )
+        for slug, misses in by_slug.items():
+            team = team_by_slug.get(slug)
+            if team is None:
+                continue
+            print(f"[score] recomposing {slug}", flush=True)
+            section = compose_team_section_weekly(
+                client,
+                team,
+                build_team_weekly_input(team, issue_date, teams, slug_to_id),
+                issue_date,
+                prior_context=prior_by_slug.get(slug, ""),
+                extra_note=result_note(misses),
+            )
+            scrub_section(section)
+            _replace_team_section(sections, slug, section)
+        if league is not None and league_misses:
+            print("[score] recomposing league opener", flush=True)
+            rebuilt = compose_league_section_weekly(
+                client,
+                build_league_weekly_input(issue_date, slug_to_id),
+                issue_date,
+                prior_context=league_prior,
+                extra_note=result_note(league_misses),
+            )
+            if rebuilt.get("body"):
+                rebuilt["body"] = scrub_internal_flag_names(rebuilt["body"])
+            league = rebuilt
+    by_slug, league_misses = _collect_result_misses(
+        sections, league, games, teams, week
+    )
+    if by_slug or league_misses:
+        summary = "; ".join(
+            miss.detail
+            for misses in (*by_slug.values(), league_misses)
+            for miss in misses
+        )
+        raise RuntimeError(
+            f"weekly results still contradict the scoreboard after 2 repairs: {summary}"
+        )
+    return league
+
+
 def _header_fields(league: dict) -> dict:
     return {
         key: league[key]
@@ -220,6 +357,16 @@ def main() -> None:
                 issue_date,
                 prior_context=league_prior,
             )
+            league = _repair_weekly_results(
+                client,
+                teams,
+                [],
+                league,
+                issue_date,
+                slug_to_id,
+                prior_by_slug,
+                league_prior=league_prior,
+            )
             sb.table(ISSUES).update(
                 {
                     "league_section": league["body"],
@@ -235,6 +382,7 @@ def main() -> None:
             print(f"[weekly] league opener updated for {issue_date}", flush=True)
             return
 
+        league = None
         if compose_slugs:
             sections = []
             sort = 0
@@ -282,6 +430,23 @@ def main() -> None:
             allow_league=league_text is not None,
             league_prior=league_prior,
         )
+        if league is not None and league_text is not None:
+            league["body"] = league_text
+            league["footnotes"] = league_footnotes or []
+        league = _repair_weekly_results(
+            client,
+            teams,
+            sections,
+            league,
+            issue_date,
+            slug_to_id,
+            prior_by_slug,
+            league_prior=league_prior,
+        )
+        if league is not None:
+            league_text = league.get("body")
+            league_footnotes = league.get("footnotes") or []
+            league_header = _header_fields(league)
 
         sb.table(ISSUES).update({"title": _issue_title(issue_date, "weekly")}).eq(
             "id", issue_id
