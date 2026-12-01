@@ -15,7 +15,7 @@ jobs:
   recover:
     runs-on: ubuntu-24.04
     steps:
-      - name: Restart collect or sync if today's job never started or failed
+      - name: Restart collect or sync if today's Pacific job never started or failed
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -25,26 +25,50 @@ jobs:
           # none | busy | ok | already-retried | failed
           latest_state() {
             local workflow="$1"
-            local json line
-            json=$(gh run list --workflow "$workflow" --created "$TODAY" --limit 20 \
-              --json status,event,conclusion,createdAt) || return 1
-            line=$(echo "$json" | jq -r '
-              if length == 0 then "none none none"
-              else (sort_by(.createdAt) | last | "\(.status) \(.event) \(.conclusion // "none")")
-              end') || return 1
-            set -- $line
-            local status="$1" event="$2" conclusion="$3"
-            if [ "$status" = "none" ]; then
+            local json id status event conclusion created day compose
+            json=$(gh run list --workflow "$workflow" --limit 30 \
+              --json databaseId,status,event,conclusion,createdAt) || return 1
+            id=""
+            status=""
+            event=""
+            conclusion=""
+            while IFS="$(printf '\t')" read -r rid rstatus revent rconclusion rcreated; do
+              day=$(TZ=America/Los_Angeles date -d "$rcreated" +%F) || continue
+              [ "$day" = "$TODAY" ] || continue
+              id="$rid"
+              status="$rstatus"
+              event="$revent"
+              conclusion="$rconclusion"
+              created="$rcreated"
+              break
+            done < <(jq -r '.[] | "\(.databaseId)\t\(.status)\t\(.event)\t\(.conclusion // "none")\t\(.createdAt)"' <<<"$json")
+
+            if [ -z "$id" ]; then
               echo "none"
-            elif [ "$status" != "completed" ]; then
-              echo "busy"
-            elif [ "$conclusion" = "success" ]; then
-              echo "ok"
-            elif [ "$event" = "workflow_dispatch" ]; then
-              echo "already-retried"
-            else
-              echo "failed"
+              return 0
             fi
+            if [ "$status" != "completed" ]; then
+              echo "busy"
+              return 0
+            fi
+            if [ "$conclusion" = "success" ]; then
+              if [ "$workflow" = "sync_nflverse.yml" ] && [ "$DOW" = "2" ]; then
+                compose=$(gh run view "$id" --json jobs --jq '[.jobs[].steps[]? | select(.name | startswith("Compose weekly")) | .conclusion] | first // "missing"') || return 1
+                if [ "$compose" = "success" ]; then
+                  echo "ok"
+                else
+                  echo "failed"
+                fi
+                return 0
+              fi
+              echo "ok"
+              return 0
+            fi
+            if [ "$event" = "workflow_dispatch" ]; then
+              echo "already-retried"
+              return 0
+            fi
+            echo "failed"
           }
 
           maybe_restart() {
@@ -54,11 +78,11 @@ jobs:
             state=$(latest_state "$workflow") || return 1
             case "$state" in
               none)
-                echo "$label never started for $TODAY. Dispatching."
+                echo "$label never started for $TODAY Pacific. Dispatching."
                 gh workflow run "$workflow" --ref "${{ github.ref_name }}" || return 1
                 ;;
               failed)
-                echo "$label failed for $TODAY. Dispatching one later retry."
+                echo "$label failed for $TODAY Pacific. Dispatching one later retry."
                 gh workflow run "$workflow" --ref "${{ github.ref_name }}" || return 1
                 ;;
               busy)
@@ -78,7 +102,8 @@ jobs:
           }
 
           run_check() {
-            TODAY=$(date -u +%Y-%m-%d) || return 1
+            TODAY=$(TZ=America/Los_Angeles date +%F) || return 1
+            DOW=$(TZ=America/Los_Angeles date +%u) || return 1
             maybe_restart collect.yml "Daily pipeline" || return 1
             maybe_restart sync_nflverse.yml "Nflverse sync" || return 1
           }

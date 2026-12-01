@@ -10,11 +10,11 @@ import re
 from datetime import datetime, timezone
 from pathlib import Path
 
-import httpx
 import pyarrow.parquet as pq
 
 from .config import ROOT
 from .db import get_client
+from .nflverse_http import download_bytes
 from .sync_player_usage import sync_player_usage
 from .sync_team_games import sync_team_week_results
 
@@ -29,10 +29,10 @@ TEAMS_JSON = ROOT / "data" / "teams.json"
 
 
 def _download(url: str) -> bytes:
-    with httpx.Client(follow_redirects=True, timeout=180) as client:
-        resp = client.get(url)
-        resp.raise_for_status()
-        return resp.content
+    data = download_bytes(url)
+    if data is None:
+        raise RuntimeError(f"empty download for {url}")
+    return data
 
 
 def _team_name_to_abbr() -> dict[str, str]:

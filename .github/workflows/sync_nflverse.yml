@@ -2,10 +2,12 @@ name: Daily nflverse sync
 
 permissions:
   contents: write
+  actions: read
 
 on:
   schedule:
-    # 2:00 AM Pacific standard time, 3:00 AM during daylight saving. Before the 3:00 AM pipeline.
+    # 2:00 AM Pacific standard time, 3:00 AM during daylight saving.
+    # The PC task is the 3:00 AM local start. This copy is the backup, and GitHub often starts it late.
     - cron: "0 10 * * *"
   workflow_dispatch:
     inputs:
@@ -19,7 +21,50 @@ on:
         default: false
 
 jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.day.outputs.skip }}
+    steps:
+      - name: Skip when today's sync is running, or Tuesday compose already finished
+        id: day
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          TODAY=$(TZ=America/Los_Angeles date +%F) || exit 0
+          DOW=$(TZ=America/Los_Angeles date +%u) || exit 0
+          if ! gh run list --repo "${{ github.repository }}" --workflow "Daily nflverse sync" --limit 20 --json databaseId,status,conclusion,createdAt > /tmp/runs.json; then
+            echo "Could not read recent runs. Continuing."
+            exit 0
+          fi
+          while IFS="$(printf '\t')" read -r id status conclusion created; do
+            [ "$id" = "${{ github.run_id }}" ] && continue
+            day=$(TZ=America/Los_Angeles date -d "$created" +%F) || continue
+            [ "$day" = "$TODAY" ] || continue
+            if [ "$status" != "completed" ]; then
+              echo "A sync is already running on $TODAY. Skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            [ "$conclusion" = "success" ] || continue
+            if [ "$DOW" != "2" ]; then
+              echo "A sync already succeeded on $TODAY. Skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            compose=$(gh run view "$id" --json jobs --jq '[.jobs[].steps[]? | select(.name | startswith("Compose weekly")) | .conclusion] | first // "missing"') || compose="missing"
+            if [ "$compose" = "success" ] || [ "$compose" = "missing" ]; then
+              echo "Tuesday compose already finished, or the step could not be read. Skipping."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done < <(jq -r '.[] | "\(.databaseId)\t\(.status)\t\(.conclusion // "none")\t\(.createdAt)"' /tmp/runs.json)
+
   sync:
+    needs: gate
+    if: needs.gate.outputs.skip != 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     steps:

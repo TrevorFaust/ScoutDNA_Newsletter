@@ -35,6 +35,7 @@ from .storage import (
     fetch_team_id_map,
     log_pipeline_run,
     save_sections,
+    weekly_compose_block,
 )
 from .roster_check import load_roster_index, section_roster_flags
 from .tables import ISSUES
@@ -318,6 +319,12 @@ def main() -> None:
             if not match:
                 raise SystemExit(f"Unknown team: {token}. Use slug like dallas-cowboys")
             compose_slugs.add(match[0].slug)
+
+    if not args.force and not compose_slugs and not args.league:
+        block = weekly_compose_block(issue_date)
+        if block:
+            print(f"Weekly compose skipped for {issue_date}: {block}.")
+            return
 
     slug_to_id = fetch_team_id_map()
     week_start, week_end = content_dates_for_week(issue_date)

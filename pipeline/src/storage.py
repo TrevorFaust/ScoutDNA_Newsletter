@@ -1,4 +1,4 @@
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from .config import TZ
 from .db import get_client
@@ -56,6 +56,51 @@ def upsert_raw_items(items: list[dict], slug_to_id: dict[str, str]) -> int:
         except Exception:
             continue
     return inserted
+
+
+def weekly_compose_block(issue_date: date) -> str | None:
+    """Skip a second full weekly compose when one is saved or still running.
+
+    A failed attempt stays retryable. A start older than 8 hours is treated as
+    abandoned so a later runner can take the edition.
+    """
+    sb = get_client()
+    resp = (
+        sb.table(PIPELINE_RUNS)
+        .select("status,details,finished_at")
+        .eq("run_type", "compose")
+        .eq("content_date", issue_date.isoformat())
+        .order("finished_at", desc=True)
+        .limit(20)
+        .execute()
+    )
+    now = datetime.now(TZ)
+    for row in resp.data or []:
+        details = row.get("details") or {}
+        if details.get("mode") != "weekly":
+            continue
+        teams = details.get("teams")
+        if teams not in (None, "all"):
+            continue
+        status = row.get("status")
+        if status == "success":
+            return "already saved"
+        if status == "failed":
+            return None
+        if status != "started":
+            continue
+        stamp = row.get("finished_at") or ""
+        try:
+            started = datetime.fromisoformat(stamp)
+        except ValueError:
+            continue
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        age = now - started.astimezone(TZ)
+        if age < timedelta(hours=8):
+            return "already running"
+        return None
+    return None
 
 
 def log_pipeline_run(

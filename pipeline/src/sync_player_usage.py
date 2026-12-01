@@ -12,10 +12,10 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from typing import Any
 
-import httpx
 import pyarrow.parquet as pq
 
 from .db import get_client
+from .nflverse_http import download_bytes
 
 USAGE_SEASONS = (2025, 2026)
 SKILL_POS = {"QB", "RB", "WR", "TE"}
@@ -88,12 +88,7 @@ def _share(part: float | None, whole: float | None) -> float | None:
 
 
 def _download(url: str) -> bytes | None:
-    with httpx.Client(follow_redirects=True, timeout=180) as client:
-        resp = client.get(url)
-        if resp.status_code == 404:
-            return None
-        resp.raise_for_status()
-        return resp.content
+    return download_bytes(url, missing_ok=True)
 
 
 def _norm_pos(raw: str | None) -> str | None:
