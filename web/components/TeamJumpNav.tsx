@@ -1,11 +1,14 @@
 import { ConferenceMark } from "@/components/ConferenceMark";
 import { TeamLogo } from "@/components/TeamLogo";
 import {
+  buildStandingsBook,
   compareStandings,
   formatRecord,
+  orderDivision,
+  type TeamGamesByTeam,
   type TeamRecord,
 } from "@/lib/teamGames";
-import { getConferenceBlocks } from "@/lib/teams";
+import { getConferenceBlocks, getTeams } from "@/lib/teams";
 
 function nickname(name: string) {
   return name.split(/\s+/).at(-1) ?? name;
@@ -13,10 +16,18 @@ function nickname(name: string) {
 
 export function TeamJumpNav({
   records,
+  games,
+  throughWeek,
 }: {
   records?: Record<string, TeamRecord>;
+  games?: TeamGamesByTeam;
+  throughWeek?: number | null;
 }) {
   const conferences = getConferenceBlocks();
+  const book =
+    games && throughWeek
+      ? buildStandingsBook(games, throughWeek, getTeams())
+      : null;
 
   return (
     <nav className="team-jump" aria-label="Jump to team">
@@ -29,17 +40,28 @@ export function TeamJumpNav({
             </div>
             <div className="team-jump-divisions">
               {divisions.map(({ name, teams }) => {
-                const ordered = records
-                  ? [...teams].sort((a, b) => {
-                      const recA = records[a.abbrev.toUpperCase()];
-                      const recB = records[b.abbrev.toUpperCase()];
-                      if (recA && recB) {
-                        const byStanding = compareStandings(recA, recB);
-                        if (byStanding !== 0) return byStanding;
-                      }
-                      return a.division_order - b.division_order;
+                const ranked = book
+                  ? orderDivision(book, `${conference} ${name}`)
+                  : null;
+                const byAbbrev = new Map(
+                  teams.map((team) => [team.abbrev.toUpperCase(), team])
+                );
+                const ordered = ranked
+                  ? ranked.flatMap((abbrev) => {
+                      const team = byAbbrev.get(abbrev);
+                      return team ? [team] : [];
                     })
-                  : teams;
+                  : records
+                    ? [...teams].sort((a, b) => {
+                        const recA = records[a.abbrev.toUpperCase()];
+                        const recB = records[b.abbrev.toUpperCase()];
+                        if (recA && recB) {
+                          const byStanding = compareStandings(recA, recB);
+                          if (byStanding !== 0) return byStanding;
+                        }
+                        return a.division_order - b.division_order;
+                      })
+                    : teams;
                 return (
                   <section key={name} className="team-jump-division">
                     <h3 className="team-jump-division-name">{name}</h3>

@@ -453,6 +453,7 @@ Rules:
 - edition_title is the name of the week, not a sentence and not a list of games. One turn in the league, true to week_board. No hype words (electric, massive, game-changer, insane, wild).
 - When week_board exists, the body covers the week even if topic_clusters is empty. footnotes may be [] then.
 - Scores read like "Carolina beat Detroit 32-26 on Sunday night", not a list. Do not recap all 16 games: pick the ones that matter (upsets, unbeaten/winless, primetime, big fantasy nights).
+- Do not retell an earlier week's game, suspension, or result as if it happened this week. A roster move from this week can be mentioned. The game it followed cannot.
 - No markdown tables. No snake_case. No headings inside body.
 - Byes must be named for next week when week_board.next_week.byes is non-empty. When you name players affected by those byes, use only names from next_week.bye_team_top_players; never recall a team's players from memory.
 - byes_this_week are the clubs that did not play this week; say "on a bye this week", never a different week number.

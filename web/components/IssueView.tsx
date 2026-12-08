@@ -50,6 +50,8 @@ type Props = {
   usagePanels?: Record<string, import("@/lib/playerUsage").TeamUsagePanelData>;
   /** Standings through this issue's week; jump nav only. Body order is unchanged. */
   teamRecords?: Record<string, import("@/lib/teamGames").TeamRecord>;
+  teamGames?: import("@/lib/teamGames").TeamGamesByTeam;
+  standingsWeek?: number | null;
   isAdmin?: boolean;
 };
 
@@ -68,6 +70,8 @@ export function IssueView({
   adjacentNext = null,
   usagePanels,
   teamRecords,
+  teamGames,
+  standingsWeek,
   isAdmin = false,
 }: Props) {
   const hasContent = sections.some(
@@ -172,7 +176,11 @@ export function IssueView({
         </div>
       )}
 
-      <TeamJumpNav records={teamRecords} />
+      <TeamJumpNav
+        records={teamRecords}
+        games={teamGames}
+        throughWeek={standingsWeek}
+      />
 
       {Object.entries(divisions).map(([divName, teams]) => (
         <div key={divName}>
